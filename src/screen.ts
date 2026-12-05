@@ -50,7 +50,8 @@ export class Screen {
   }
 
   /**
-   * Removes the screen and its windows.
+   * Clears the screen's frame. The windows on the screen are not closed: close each with its
+   * `Window.close()`.
    */
   dispose(): void {
     this.frame = null;

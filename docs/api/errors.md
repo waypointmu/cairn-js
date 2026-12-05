@@ -25,6 +25,16 @@ A stable machine-readable code, such as `"UNKNOWN_EASING"` or `"UNSUPPORTED"`.
 readonly code:
 ```
 
+### `CairnError.reason`
+
+The reason name from GMCP+ section 3.3.11 (Appendix D of the protocol), or null. Set on
+`ABI_MISMATCH`, whose reason is `abi_mismatch`.
+
+
+```ts
+readonly reason:
+```
+
 ## `CairnUnsupported`
 
 *class*
@@ -42,7 +52,7 @@ export class CairnUnsupported extends CairnError {
 
 ### `CairnUnsupported.cairnName`
 
-The cairn name that is not supported, such as `"anim.progress"`.
+The cairn name that is not supported, such as `"anim.progress"`. Also the error's `name`.
 
 
 ```ts

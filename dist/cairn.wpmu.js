@@ -8,10 +8,20 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
 var host = globalThis.wpmu;
 var raw = host.ui._raw;
 var abi = {
+  // version: the ABI version this file implements. The library checks it at load against the
+  // version it needs (src/index.ts, `abiVersion`). Bump it when any entry changes shape (docs/abi.md).
+  version: 1,
+  // states.available: true when the host draws element states (the `state` operation of
+  // wm.op). The host states it through `supports`; wpmu reports "full" for the name below once it
+  // implements the operation. When false, the library emulates hover and leave (see stubs.md).
+  states: {
+    available: typeof host.supports === "function" && host.supports("ui.element.state") === "full"
+  },
   wm: {
     // op(windowId, op, arg?): window operations (title, surface, dock, float, tab, close, ...).
     op: (...a) => raw.wm.op(...a),
-    // info(): the window manager's state: windows, screens, current, console, heads.
+    // info(): the window manager's state: windows, screens, current, console, heads, and
+    // reducedMotion (true when the player asks for less motion; the library reads it).
     info: (...a) => raw.wm.info(...a),
     // window(spec, node): create a window; returns its info.
     window: (...a) => raw.wm.window(...a),
@@ -93,13 +103,20 @@ var CairnError = class extends Error {
   /**
    * @param code A stable code.
    * @param message A message for people.
+   * @param reason The reason name from the report vocabulary, if the error has one.
    */
-  constructor(code, message) {
+  constructor(code, message, reason = null) {
     super(message);
     /** A stable machine-readable code, such as `"UNKNOWN_EASING"` or `"UNSUPPORTED"`. */
     __publicField(this, "code");
+    /**
+     * The reason name from GMCP+ section 3.3.11 (Appendix D of the protocol), or null. Set on
+     * `ABI_MISMATCH`, whose reason is `abi_mismatch`.
+     */
+    __publicField(this, "reason");
     this.name = "CairnError";
     this.code = code;
+    this.reason = reason;
   }
 };
 var CairnUnsupported = class extends CairnError {
@@ -109,15 +126,23 @@ var CairnUnsupported = class extends CairnError {
    */
   constructor(cairnName, feature) {
     super("UNSUPPORTED", `${cairnName} is not supported on this host (feature ${feature})`);
-    /** The cairn name that is not supported, such as `"anim.progress"`. */
+    /** The cairn name that is not supported, such as `"anim.progress"`. Also the error's `name`. */
     __publicField(this, "cairnName");
     /** The feature set the name belongs to, such as `"animation"` (section 3.2.11). */
     __publicField(this, "feature");
-    this.name = "CairnUnsupported";
+    this.name = cairnName;
     this.cairnName = cairnName;
     this.feature = feature;
   }
 };
+
+// src/version.ts
+var version = "0.2.0";
+var abiVersion = 1;
+var requiresEngine = ">=0.1.0-beta9";
+if (abi.version !== abiVersion) {
+  throw new CairnError("ABI_MISMATCH", `cairn ${version} needs host ABI ${abiVersion}; the host provides ${String(abi.version)}`, "abi_mismatch");
+}
 
 // src/ease.ts
 var C1 = 1.70158;
@@ -188,6 +213,7 @@ function easeFn(name) {
   const bez = /^cubic\(([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+)\)$/.exec(name);
   if (bez) {
     const [x1, y1, x2, y2] = bez.slice(1).map(Number);
+    if (![x1, y1, x2, y2].every(Number.isFinite)) throw new CairnError("UNKNOWN_EASING", `cubic() needs four numbers: ${name}`);
     if (x1 < 0 || x1 > 1 || x2 < 0 || x2 > 1) throw new CairnError("UNKNOWN_EASING", `cubic() x values must be 0..1: ${name}`);
     return cubicBezier(x1, y1, x2, y2);
   }
@@ -212,6 +238,7 @@ function cubicBezier(x1, y1, x2, y2) {
 
 // src/anim.ts
 var EFFECTS = ["sweep", "pulse", "blink", "scan", "shimmer", "flicker"];
+var ANIMATABLE = ["x", "y", "w", "h", "opacity", "scale", "scaleX", "scaleY", "rotation", "fill", "stroke", "glow"];
 var AnimHandle = class {
   /**
    * @param kind The kind of animation.
@@ -223,6 +250,14 @@ var AnimHandle = class {
     __publicField(this, "kind");
     /** @internal */
     __publicField(this, "_hostId", null);
+    /** @internal The host call, held until the handle begins (see `_launch`). */
+    __publicField(this, "_start", null);
+    /** @internal True while a sequence has not yet reached this handle. */
+    __publicField(this, "_held", false);
+    /** @internal Jumps a handle that has not begun to its end state. */
+    __publicField(this, "_jump", null);
+    /** @internal A pause requested before the handle began. */
+    __publicField(this, "_pausedEarly", false);
     __publicField(this, "_listeners", []);
     this.kind = kind;
   }
@@ -244,20 +279,53 @@ var AnimHandle = class {
    */
   stop(opts = {}) {
     if (this.done) return;
+    if (this._hostId === null && this._start !== null && opts.finish && this._jump) this._jump();
     if (this._hostId !== null && abi.anim.available) abi.anim.stop(this._hostId, opts);
+    this._start = null;
     this._finish();
   }
   /**
    * Pauses a running animation. A host that cannot pause degrades to a no-op.
    */
   pause() {
-    if (!this.done && this._hostId !== null && abi.anim.available) abi.anim.pause(this._hostId);
+    if (this.done) return;
+    if (this._hostId !== null) {
+      if (abi.anim.available) abi.anim.pause(this._hostId);
+    } else if (this._start !== null) {
+      this._pausedEarly = true;
+    }
   }
   /**
    * Resumes a paused animation.
    */
   resume() {
-    if (!this.done && this._hostId !== null && abi.anim.available) abi.anim.resume(this._hostId);
+    if (this.done) return;
+    if (this._hostId !== null) {
+      if (abi.anim.available) abi.anim.resume(this._hostId);
+    } else {
+      this._pausedEarly = false;
+    }
+  }
+  /**
+   * Starts the host call, unless it has started already.
+   * @internal
+   */
+  _begin() {
+    const start = this._start;
+    if (start === null || this.done) return;
+    this._start = null;
+    start();
+    if (this._pausedEarly && this._hostId !== null && abi.anim.available) abi.anim.pause(this._hostId);
+  }
+  /**
+   * Starts a new handle at the end of the current turn, unless a sequence made in this turn holds
+   * it. A sequence holds every handle after its first.
+   * @internal
+   */
+  _launch() {
+    queueMicrotask(() => {
+      if (!this._held) this._begin();
+    });
   }
   /** @internal */
   _finish() {
@@ -268,44 +336,67 @@ var AnimHandle = class {
     for (const fn of ls) fn(this);
   }
 };
+function reducedMotion() {
+  const info = abi.wm.info();
+  return !!info && info.reducedMotion === true;
+}
 function doneNow(kind) {
   const h = new AnimHandle(kind);
   h._finish();
   return h;
 }
-function checkTween(opts) {
+function checkMs(ms, what) {
+  if (!(ms >= 0 && ms <= 5e3)) throw new CairnError("LIMIT_EXCEEDED", `${what} ms must be 0 to 5000: ${ms}`);
+}
+function checkTween(to, opts) {
+  for (const k of Object.keys(to || {})) {
+    if (!ANIMATABLE.includes(k)) throw new CairnError("UNSUPPORTED_PROPERTY", `${k} is not an animatable property (section 3.2.17)`);
+  }
   const ms = opts.ms ?? 200;
-  if (ms < 0 || ms > 5e3) throw new CairnError("LIMIT_EXCEEDED", `tween ms must be 0 to 5000: ${ms}`);
+  checkMs(ms, "tween");
   const ease2 = opts.ease ?? DEFAULT_EASE;
   easeFn(ease2);
   return { ms, ease: ease2 };
 }
 function tween(target, to, opts = {}) {
-  const { ms, ease: ease2 } = checkTween(opts);
-  if (!abi.anim.available) {
+  const { ms, ease: ease2 } = checkTween(to, opts);
+  if (!abi.anim.available || reducedMotion()) {
     target._tweenFallback(to);
     return doneNow("tween");
   }
   const h = new AnimHandle("tween");
-  h._hostId = abi.anim.tween(target.id, to, { ms, ease: ease2, delay: opts.delay ?? 0, loop: opts.loop ?? 0, yoyo: !!opts.yoyo });
-  abi.anim.done(h._hostId, () => h._finish());
+  h._start = () => {
+    h._hostId = abi.anim.tween(target.id, to, { ms, ease: ease2, delay: opts.delay ?? 0, loop: opts.loop ?? 0, yoyo: !!opts.yoyo });
+    abi.anim.done(h._hostId, () => h._finish());
+  };
+  h._jump = () => target._tweenFallback(to);
   if (opts.onDone) h.onDone(opts.onDone);
+  h._launch();
   return h;
 }
 function effect(target, name, opts = {}) {
   if (!EFFECTS.includes(name)) throw new CairnError("UNKNOWN_EFFECT", `unknown effect: ${name}`);
-  if (!abi.anim.available) return doneNow("effect");
+  checkMs(opts.ms ?? 0, "effect");
+  if (!abi.anim.available || reducedMotion()) return doneNow("effect");
   const h = new AnimHandle("effect");
-  h._hostId = abi.anim.effect(target.id, name, { period: opts.period ?? 1e3, ms: opts.ms ?? 0 });
-  abi.anim.done(h._hostId, () => h._finish());
+  h._start = () => {
+    h._hostId = abi.anim.effect(target.id, name, { period: opts.period ?? 1e3, ms: opts.ms ?? 0 });
+    abi.anim.done(h._hostId, () => h._finish());
+  };
   if (opts.onDone) h.onDone(opts.onDone);
+  h._launch();
   return h;
 }
 function sequence(...handles) {
   const out = new AnimHandle("sequence");
+  for (const h of handles.slice(1)) h._held = true;
   const step = (i) => {
+    if (out.done) return;
     if (i >= handles.length) return out._finish();
-    handles[i].onDone(() => step(i + 1));
+    const h = handles[i];
+    h._held = false;
+    h._begin();
+    h.onDone(() => step(i + 1));
   };
   step(0);
   return out;
@@ -322,7 +413,16 @@ function parallel(...handles) {
 function ease(name, t) {
   return easeFn(name)(t);
 }
-var anim = { tween, effect, sequence, parallel, ease, EFFECTS };
+function stop(handle, opts = {}) {
+  handle.stop(opts);
+}
+function pause(handle) {
+  handle.pause();
+}
+function resume(handle) {
+  handle.resume();
+}
+var anim = { tween, effect, sequence, parallel, ease, stop, pause, resume, EFFECTS };
 
 // src/core.ts
 var pending = /* @__PURE__ */ new Map();
@@ -352,7 +452,7 @@ function flush() {
     }
   }
 }
-var uiToApi = { click: "press", pick: "pick", select: "select", change: "change", submit: "submit", toggle: "toggle", resize: "resize", key: "key", link: "link" };
+var uiToApi = { click: "click", pick: "pick", select: "select", change: "change", submit: "submit", toggle: "toggle", resize: "resize", key: "key", link: "link" };
 var dispatcherId = null;
 function dispatcher() {
   if (dispatcherId === null) dispatcherId = abi.callback(onUIEvent);
@@ -367,18 +467,23 @@ var byNode = /* @__PURE__ */ new Map();
 var registry = /* @__PURE__ */ new Map();
 function onUIEvent(e) {
   const el = byNode.get(e.tree + "|" + e.node) || null;
-  let stopped = false;
   const evt = {
     type: uiToApi[e.name] || e.name,
     target: el,
     value: e.value,
     stopPropagation() {
-      stopped = true;
     }
   };
   if (evt.type === "pick") evt.contact = e.value;
   if (evt.type === "select") evt.item = e.value;
-  let cur = el;
+  dispatchEvent(el, evt);
+}
+function dispatchEvent(start, evt) {
+  let stopped = false;
+  evt.stopPropagation = () => {
+    stopped = true;
+  };
+  let cur = start;
   while (cur && !stopped) {
     cur._emit(evt);
     cur = cur.parent;
@@ -417,6 +522,7 @@ var data = {
 };
 
 // src/element.ts
+var STATES = ["hover", "down", "focus", "selected"];
 function len(v) {
   if (v === void 0 || v === null) return void 0;
   return typeof v === "number" ? `${v}c` : String(v);
@@ -451,6 +557,11 @@ var Element = class {
     __publicField(this, "_on", {});
     __publicField(this, "_handlers", /* @__PURE__ */ new Map());
     __publicField(this, "_map");
+    /** @internal The overrides for each state, by name (see `state`). */
+    __publicField(this, "_states", {});
+    __publicField(this, "_hovered", false);
+    __publicField(this, "_saved", {});
+    __publicField(this, "_hoverWired", false);
     this.kind = kind;
     this.widget = widget;
     this._map = map;
@@ -500,12 +611,21 @@ var Element = class {
         if (v?.h !== void 0) this._layout.h = len(v.h);
         setLayout();
         break;
+      // A number is the widget's own prop (a gauge's range); a table is the layout bounds.
       case "min":
+        if (typeof v !== "object" || v === null) {
+          setProp(this._map[k] || k, v);
+          break;
+        }
         if (v?.w !== void 0) this._layout.min_w = len(v.w);
         if (v?.h !== void 0) this._layout.min_h = len(v.h);
         setLayout();
         break;
       case "max":
+        if (typeof v !== "object" || v === null) {
+          setProp(this._map[k] || k, v);
+          break;
+        }
         if (v?.w !== void 0) this._layout.max_w = len(v.w);
         if (v?.h !== void 0) this._layout.max_h = len(v.h);
         setLayout();
@@ -642,6 +762,70 @@ var Element = class {
   }
   _emit(e) {
     for (const fn of this._handlers.get(e.type) || []) fn(e);
+    if (e.type === "click") for (const fn of this._handlers.get("press") || []) fn(e);
+  }
+  /**
+   * Sets the property overrides for one state of this element (GMCP+ section 3.2.17). On a host that
+   * draws states (`abi.states.available`), the host applies them. Otherwise hover is emulated: the
+   * overrides are applied on hover and the previous values are restored on leave, through the same
+   * setter as `el.<prop>`. `down`, `focus` and `selected` have no effect without host support.
+   *
+   * @param name One of `hover`, `down`, `focus`, `selected`.
+   * @param props The property values the state sets, by name.
+   * @returns This node.
+   * @throws {CairnError} `UNKNOWN_STATE` for another name.
+   *
+   * @example
+   * btn.state("hover", { style: { fill: "accent" } });
+   */
+  state(name, props) {
+    if (!STATES.includes(name)) throw new CairnError("UNKNOWN_STATE", `unknown state: ${name}`);
+    this._states[name] = { ...this._states[name] || {}, ...props };
+    if (abi.states.available) {
+      this._sendStates();
+    } else if (name === "hover") {
+      if (!this._hoverWired) {
+        this._hoverWired = true;
+        this.on("hover", (e) => {
+          if (e.target === this) this._hover(true);
+        });
+        this.on("leave", (e) => {
+          if (e.target === this) this._hover(false);
+        });
+      }
+      if (this._tree) this._replace();
+    }
+    return this;
+  }
+  /** Applies the hover overrides, or restores the values they replaced. @internal */
+  _hover(on) {
+    const over = this._states.hover || {};
+    if (on && !this._hovered) {
+      this._hovered = true;
+      this._saved = {};
+      for (const k of Object.keys(over)) this._saved[k] = this._get(k);
+      for (const k of Object.keys(over)) this._set(k, over[k]);
+    } else if (!on && this._hovered) {
+      this._hovered = false;
+      for (const k of Object.keys(this._saved)) this._set(k, this._saved[k]);
+      this._saved = {};
+    }
+  }
+  /** The window this node is in, found through its containers; null before it is in one. @internal */
+  _windowId() {
+    let p = this.parent;
+    while (p && !("windowId" in p)) p = p.parent;
+    return p && p.windowId ? String(p.windowId) : null;
+  }
+  /**
+   * Sends the element's `states` map (the overrides of each state, by name) to a host that draws
+   * states. The host's element prop is `states`; a button's own `state` (up or down) is separate.
+   * @internal
+   */
+  _sendStates() {
+    const win = this._windowId();
+    if (!this._tree || win === null) return;
+    abi.wm.op(win, "state", { node: this.id, states: { ...this._states } });
   }
   /** Per-display adaptations: { tui: {...}, reader: {...}, narrow: {...}, gui: {...} }, chosen by the engine. */
   variants(v) {
@@ -703,6 +887,10 @@ var Element = class {
     const on = {};
     for (const ev of eventsOf(this.widget)) on[ev] = { callback: dispatcher() };
     for (const ev of Object.keys(this._on)) on[ev] = { ...on[ev] || {}, ...this._on[ev] };
+    if (!abi.states.available && this._states.hover) {
+      on.hover = { callback: dispatcher() };
+      on.leave = { callback: dispatcher() };
+    }
     const n = { id: this.id, widget: this.widget, props: { ...this._props }, on };
     if (Object.keys(this._bind).length) n.bind = { ...this._bind };
     if (Object.keys(this._layout).length) n.layout = { ...this._layout };
@@ -711,6 +899,7 @@ var Element = class {
   _mount(tree) {
     this._tree = tree;
     byNode.set(tree + "|" + this.id, this);
+    if (abi.states.available && Object.keys(this._states).length) this._sendStates();
   }
   _unmount() {
     if (this._tree) byNode.delete(this._tree + "|" + this.id);
@@ -1012,7 +1201,8 @@ var Screen = class {
     return abi.wm.info().windows.filter((w) => w.screen === this.name && windows.has(w.id)).map((w) => windows.get(w.id));
   }
   /**
-   * Removes the screen and its windows.
+   * Clears the screen's frame. The windows on the screen are not closed: close each with its
+   * `Window.close()`.
    */
   dispose() {
     this.frame = null;
@@ -1259,10 +1449,13 @@ function Label(p = {}) {
   return new Element("label", "label", p);
 }
 function Gauge(p = {}) {
-  const { vertical, ...rest } = p;
-  const g = new Element("gauge", "gauge", { value: 0, ...rest });
-  if (vertical) g._apply("orient", "v");
-  return g;
+  const { vertical, orientation, label, ...rest } = p;
+  if (label !== void 0 && rest.text === void 0) rest.text = label;
+  const orient = orientation ?? (vertical ? "vertical" : void 0);
+  if (orient !== void 0 && orient !== "horizontal" && orient !== "vertical") {
+    throw new CairnError("UNKNOWN_ORIENTATION", `a gauge's orientation is horizontal or vertical: ${String(orient)}`);
+  }
+  return new Element("gauge", "gauge", { value: 0, ...rest, ...label !== void 0 ? { label } : {}, ...orient !== void 0 ? { orientation: orient } : {} });
 }
 function Button(p = {}) {
   const { role, ...rest } = p;
@@ -1327,30 +1520,102 @@ hooks.label = Label;
 function Bar(p = {}) {
   return Gauge({ min: 0, max: 100, ...p, orientation: "horizontal" });
 }
+var ToggleElement = class extends Element {
+  /**
+   * @param p Props: `text`, `value` (a boolean), `role` and the rest of {@link Button}'s props.
+   */
+  constructor(p = {}) {
+    const { text, value, role, ...rest } = p;
+    super("button", "button", { text: text ?? "", toggle: true, state: value ? "down" : "up", ...rest });
+    if (role) this._apply("style", { ...rest.style || {}, fill: role });
+    this.on("click", (e) => dispatchEvent(this, { type: "change", target: this, value: e.value === "down", stopPropagation() {
+    } }));
+  }
+  /** The toggle's value: true when it is down. Setting it sets the host button's `state`. */
+  get value() {
+    return this._get("state") === "down";
+  }
+  /**
+   * Sets the toggle's value.
+   *
+   * @param v True to press it down.
+   */
+  set value(v) {
+    this._set("state", v ? "down" : "up");
+  }
+  /**
+   * Binds the value to data or a computed value. It binds the host button's `state` ("down" for
+   * true, "up" for false), through a native expression, so the host evaluates it.
+   *
+   * @param prop `value`, or any other property as {@link Element.bind} takes it.
+   * @param source The data source, or a computed value.
+   * @returns This toggle.
+   */
+  bind(prop, source) {
+    if (prop !== "value") return super.bind(prop, source);
+    const mapped = source instanceof Computed ? new Computed(`(${source.expr}) ? "down" : "up"`, source.vars) : new Computed('v ? "down" : "up"', { v: source });
+    return super.bind("state", mapped);
+  }
+  /**
+   * Removes the binding of `value` (or of another property, as {@link Element.unbind}).
+   *
+   * @param prop The property name.
+   * @returns This toggle.
+   */
+  unbind(prop) {
+    return super.unbind(prop === "value" ? "state" : prop);
+  }
+};
 function Toggle(p = {}) {
-  const { text, value, ...rest } = p;
-  return Button({ text: text ?? "", toggle: true, state: value ? "down" : "up", ...rest });
+  return new ToggleElement(p);
 }
 function Log(p = {}) {
-  return Console(p);
+  const { rows: rows2, ...rest } = p;
+  return Console(rows2 !== void 0 && rest.lines === void 0 ? { ...rest, lines: rows2 } : rest);
 }
+var TextportElement = class extends ConsoleElement {
+  /**
+   * @param p Props, as {@link Console}. `visible: false` is refused.
+   * @throws {CairnError} `TEXTPORT_ALWAYS_VISIBLE` when `visible` is false.
+   */
+  constructor(p = {}) {
+    if (p.visible === false) throw new CairnError("TEXTPORT_ALWAYS_VISIBLE", "a package cannot hide the textport (GMCP+ section 3.2.13)");
+    super("console", "console", { id: "textport", ...p }, { scrollback: "max" });
+  }
+  /** Whether the textport is shown. It is always shown; setting it false throws. */
+  get visible() {
+    return this._get("visible");
+  }
+  /**
+   * Sets whether the textport is shown. Only true is accepted.
+   *
+   * @param v Must be true.
+   * @throws {CairnError} `TEXTPORT_ALWAYS_VISIBLE` when false.
+   */
+  set visible(v) {
+    if (!v) throw new CairnError("TEXTPORT_ALWAYS_VISIBLE", "a package cannot hide the textport (GMCP+ section 3.2.13)");
+    this._set("visible", v);
+  }
+};
 function Textport(p = {}) {
-  return Console({ id: "textport", ...p });
+  return new TextportElement(p);
 }
 var GraphElement = class extends Element {
   /**
-   * @param p Props: `samples` (the number of samples kept, default 60), `min` and `max`.
+   * @param p Props: `value` (a list of samples, a sample, or a bound source), `samples` (the number
+   * of samples kept, default 60), `min` and `max`.
    */
   constructor(p = {}) {
-    super("label", "label", {});
+    const props = { value: [], samples: Number(p.samples ?? 60) };
+    if (p.min !== void 0) props.min = Number(p.min);
+    if (p.max !== void 0) props.max = Number(p.max);
+    super("graph", "graph", props);
     __publicField(this, "_samples", []);
     __publicField(this, "_max");
-    __publicField(this, "_min");
-    __publicField(this, "_maxValue");
     this._max = Number(p.samples ?? 60);
-    this._min = Number(p.min ?? 0);
-    this._maxValue = p.max !== void 0 ? Number(p.max) : void 0;
-    this._render();
+    if (p.value instanceof Computed || typeof p.value === "string") this.bind("value", p.value);
+    else if (Array.isArray(p.value)) this.set(p.value);
+    else if (p.value !== void 0) this.push(p.value);
   }
   /**
    * Appends a sample and drops the oldest when the graph is full.
@@ -1361,7 +1626,7 @@ var GraphElement = class extends Element {
   push(value) {
     this._samples.push(Number(value));
     if (this._samples.length > this._max) this._samples = this._samples.slice(-this._max);
-    this._render();
+    this._set("value", [...this._samples]);
     return this;
   }
   /**
@@ -1372,15 +1637,8 @@ var GraphElement = class extends Element {
    */
   set(samples) {
     this._samples = samples.map(Number).slice(-this._max);
-    this._render();
+    this._set("value", [...this._samples]);
     return this;
-  }
-  _render() {
-    const bars = "\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588";
-    const top = this._maxValue ?? Math.max(this._min + 1, ...this._samples);
-    const span = top - this._min || 1;
-    const text = this._samples.map((v) => bars[Math.max(0, Math.min(7, Math.round((v - this._min) / span * 7)))]).join("");
-    this._set("text", text);
   }
 };
 function Graph(p = {}) {
@@ -1427,6 +1685,23 @@ var SliderElement = class extends Container {
     this._value = next;
     this._label._set("text", String(next));
     for (const fn of this._changes) fn(next);
+    dispatchEvent(this, { type: "change", target: this, value: next, stopPropagation() {
+    } });
+    return this;
+  }
+  /**
+   * Binds the value. A bound `value` drives the label's text, formatted with the step's decimals
+   * (the label is the slider's readout). Setting the value by `set` still updates the label, and
+   * the buttons count from the last value set, not the bound one.
+   *
+   * @param prop `value`, or any other property as {@link Element.bind} takes it.
+   * @param source The data source, or a computed value.
+   * @returns This slider.
+   */
+  bind(prop, source) {
+    if (prop !== "value") return super.bind(prop, source);
+    const dp = Math.min(3, (String(this._step).split(".")[1] || "").length);
+    this._label.bind("text", source instanceof Computed ? new Computed(`fmt(${source.expr}, ${dp})`, source.vars) : new Computed(`fmt(v, ${dp})`, { v: source }));
     return this;
   }
   /**
@@ -1679,6 +1954,7 @@ function workspace(spec) {
   let ws = null;
   const tree = abi.workspace.open({ id: spec.id || "", title: spec.title, menus, panes: paneOf(spec.panes, els), status, keymap }, (e) => ws && ws._event(e));
   ws = new Workspace(tree);
+  ws.elements.push(...els);
   for (const el of els) el._mount(tree);
   return ws;
 }
@@ -1686,6 +1962,9 @@ function workspace(spec) {
 // src/index.ts
 var features = {};
 var api = {
+  version,
+  abi: abiVersion,
+  reducedMotion,
   Bar,
   Toggle,
   Log,
@@ -1784,6 +2063,7 @@ export {
   Window,
   WindowManager,
   Workspace,
+  abiVersion,
   anim,
   computed,
   data,
@@ -1793,10 +2073,13 @@ export {
   flush,
   from,
   parallel,
+  reducedMotion,
+  requiresEngine,
   sequence,
   themes,
   tween,
   verb,
+  version,
   wm,
   workspace
 };

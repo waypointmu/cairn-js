@@ -149,6 +149,7 @@ export function workspace(spec: WorkspaceSpec): Workspace {
   let ws: Workspace | null = null;
   const tree = abi.workspace.open({ id: spec.id || "", title: spec.title, menus, panes: paneOf(spec.panes, els), status, keymap }, (e: any) => ws && ws._event(e));
   ws = new Workspace(tree);
+  ws.elements.push(...els);
   for (const el of els) el._mount(tree);
   return ws;
 }

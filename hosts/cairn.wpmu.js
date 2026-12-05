@@ -11,10 +11,20 @@ const raw = host.ui._raw;
 // Every entry forwards its arguments unchanged (rest parameters), so the host sees exactly
 // the calls the library made before this layer existed.
 export const abi = {
+  // version: the ABI version this file implements. The library checks it at load against the
+  // version it needs (src/index.ts, `abiVersion`). Bump it when any entry changes shape (docs/abi.md).
+  version: 1,
+  // states.available: true when the host draws element states (the `state` operation of
+  // wm.op). The host states it through `supports`; wpmu reports "full" for the name below once it
+  // implements the operation. When false, the library emulates hover and leave (see stubs.md).
+  states: {
+    available: typeof host.supports === "function" && host.supports("ui.element.state") === "full",
+  },
   wm: {
     // op(windowId, op, arg?): window operations (title, surface, dock, float, tab, close, ...).
     op: (...a) => raw.wm.op(...a),
-    // info(): the window manager's state: windows, screens, current, console, heads.
+    // info(): the window manager's state: windows, screens, current, console, heads, and
+    // reducedMotion (true when the player asks for less motion; the library reads it).
     info: (...a) => raw.wm.info(...a),
     // window(spec, node): create a window; returns its info.
     window: (...a) => raw.wm.window(...a),

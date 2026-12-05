@@ -2,6 +2,17 @@
 
 Source: `src/element.ts`.
 
+## `STATES`
+
+*const*
+
+The element states of GMCP+ section 3.2.17.
+
+
+```ts
+export const STATES = ["hover", "down", "focus", "selected"] as const;
+```
+
 ## `Length`
 
 *type*
@@ -170,6 +181,25 @@ Removes an event listener.
 
 ```ts
 off(
+```
+
+### `Element.state`
+
+Sets the property overrides for one state of this element (GMCP+ section 3.2.17). On a host that
+draws states (`abi.states.available`), the host applies them. Otherwise hover is emulated: the
+overrides are applied on hover and the previous values are restored on leave, through the same
+setter as `el.<prop>`. `down`, `focus` and `selected` have no effect without host support.
+
+- `name`: One of `hover`, `down`, `focus`, `selected`.
+- `props`: The property values the state sets, by name.
+- Returns: This node.
+- Throws: {CairnError} `UNKNOWN_STATE` for another name.
+```js
+btn.state("hover", { style: { fill: "accent" } });
+```
+
+```ts
+state(
 ```
 
 ### `Element.variants`

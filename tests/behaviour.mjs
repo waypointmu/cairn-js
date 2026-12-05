@@ -1,14 +1,24 @@
 // Behaviour tests for the cairn library, against the built wpmu bundle and a recording host.
 // Run: node tests/behaviour.mjs   (after: go run ./tools/build wpmu)
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
+// overrides[path] replaces what a host call returns; the default is a window-manager stand-in.
+const overrides = {};
 const recorder = (path) => new Proxy(() => undefined, {
   get: (_, k) => recorder(path + "." + String(k)),
-  apply: () => ({ windows: [], console: null, heads: [], current: "main" }),
+  apply: (_, __, args) => (overrides[path] ? overrides[path](...args) : { windows: [], console: null, heads: [], current: "main" }),
 });
+// The host's event callback: the library hands it onUIEvent once, and tests dispatch through it.
+let dispatch = null;
+overrides["raw.callback"] = (fn) => { dispatch = fn; return "cb1"; };
+overrides["raw.catalogue"] = () => ({ button: ["click", "menu"], list: ["select"], console: ["select"], label: ["show", "hide", "change"] });
 globalThis.wpmu = { ui: { _raw: recorder("raw") }, log: { error() {}, warn() {}, info() {} } };
 const cairn = await import(new URL("../dist/cairn.wpmu.js", import.meta.url));
 const close = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
+cairn.Button({ text: "registers the host callback" })._node(); // a node with events hands the host its callback
+// A host event, as the host sends it, to a node mounted on tree `tree`.
+const hostEvent = (tree, el, name, value) => dispatch({ tree, node: el.id, name, value });
 
 // --- easing: the spec's formulas (GMCP+ 3.2.17)
 close(cairn.ease("outCubic", 0.5), 0.875);
@@ -28,7 +38,7 @@ assert.throws(() => cairn.ease("steps(0)", 0.5), (e) => e.code === "UNKNOWN_EASI
 
 // --- animation: degrades to the end state when the host has no animation
 const lbl = cairn.Label({ text: "a" });
-const h = cairn.anim.tween(lbl, { text: "b" }, { ms: 300, ease: "outBack" });
+const h = cairn.anim.tween(lbl, { opacity: 0.5 }, { ms: 300, ease: "outBack" });
 assert.equal(h.done, true, "a degraded tween is done at once");
 let fired = false;
 h.onDone(() => { fired = true; });
@@ -40,6 +50,45 @@ assert.equal(cairn.anim.effect(lbl, "pulse").done, true);
 assert.equal(cairn.anim.sequence(h, h).done, true);
 assert.equal(cairn.anim.parallel().done, true);
 
+// --- 3.2.10: every cairn.anim name in the spec exists (tween, effect, stop, pause, resume, sequence, parallel, ease)
+for (const n of ["tween", "effect", "stop", "pause", "resume", "sequence", "parallel", "ease"]) {
+  assert.equal(typeof cairn.anim[n], "function", `anim.${n} exists`);
+}
+const degraded = cairn.anim.tween(lbl, { opacity: 0 }, { ms: 100 });
+cairn.anim.stop(degraded, { finish: true });
+cairn.anim.pause(degraded);
+cairn.anim.resume(degraded);
+assert.equal(degraded.done, true, "stop, pause and resume on a degraded handle do nothing harmful");
+const pending = cairn.anim.tween(lbl, { opacity: 0 }, { ms: 100 });
+assert.equal(pending.done, true, "degraded tween is done");
+
+// --- 3.2.17: only the version-1 animatable properties are accepted
+for (const prop of ["x", "y", "w", "h", "opacity", "scale", "scaleX", "scaleY", "rotation", "fill", "stroke", "glow"]) {
+  cairn.anim.tween(lbl, { [prop]: 1 }, { ms: 0 });
+}
+for (const prop of ["text", "width", "visible", "bogus"]) {
+  assert.throws(() => cairn.anim.tween(lbl, { [prop]: 1 }), (e) => e.code === "UNSUPPORTED_PROPERTY", prop);
+}
+assert.throws(() => lbl.animate({ opacity: 0, text: "x" }), (e) => e.code === "UNSUPPORTED_PROPERTY", "refused even with a valid property present");
+
+// --- 3.2.17: durations are 0 to 5000 ms, NaN is refused, and an effect's ms is bounded too
+assert.throws(() => cairn.anim.tween(lbl, { opacity: 0 }, { ms: NaN }), (e) => e.code === "LIMIT_EXCEEDED", "NaN ms");
+assert.throws(() => cairn.anim.tween(lbl, { opacity: 0 }, { ms: -1 }), (e) => e.code === "LIMIT_EXCEEDED");
+assert.throws(() => cairn.anim.effect(lbl, "pulse", { ms: 6000 }), (e) => e.code === "LIMIT_EXCEEDED", "effect ms above 5000");
+assert.throws(() => cairn.anim.effect(lbl, "pulse", { ms: NaN }), (e) => e.code === "LIMIT_EXCEEDED", "effect NaN ms");
+assert.equal(cairn.anim.effect(lbl, "pulse", { ms: 5000 }).done, true, "effect at the limit is accepted");
+
+// --- 3.2.17: a cubic() easing with a non-number is an unknown easing
+assert.throws(() => cairn.ease("cubic(-,0,1,1)", 0.5), (e) => e.code === "UNKNOWN_EASING");
+
+// --- 3.2.10: CairnUnsupported carries code, name (the cairn name) and feature
+const unsup = new cairn.CairnUnsupported("anim.progress", "animation");
+assert.equal(unsup.code, "UNSUPPORTED");
+assert.equal(unsup.name, "anim.progress");
+assert.equal(unsup.cairnName, "anim.progress");
+assert.equal(unsup.feature, "animation");
+assert.ok(unsup instanceof cairn.CairnError);
+
 // --- the spec's core and optional widgets all exist
 for (const n of ["Textport", "Label", "Bar", "Gauge", "Graph", "List", "Table", "Button", "Toggle", "Slider", "Log", "Joystick", "Lights", "Viewscreen", "Radar"]) {
   assert.equal(typeof cairn[n], "function", `${n} exists`);
@@ -48,6 +97,12 @@ for (const n of ["Textport", "Label", "Bar", "Gauge", "Graph", "List", "Table", 
 // --- the new widgets behave
 const g = cairn.Graph({ samples: 4, min: 0, max: 4 });
 g.push(0); g.push(4); g.push(2);
+assert.equal(g.widget, "graph", "a graph is the host's graph widget");
+assert.deepEqual(g._props.value, [0, 4, 2], "a graph's value is its samples, newest last");
+g.push(1); g.push(3);
+assert.deepEqual(g._props.value, [4, 2, 1, 3], "a graph keeps the last `samples` samples");
+const gb = cairn.Graph({ value: "gmcp:Char.Vitals.hp", samples: 10 });
+assert.equal(gb._bind.value, "gmcp:Char.Vitals.hp", "a graph's value can be bound");
 const sl = cairn.Slider({ min: 0, max: 10, step: 2, value: 4 });
 const seen = [];
 sl.onChange((v) => seen.push(v));
@@ -63,6 +118,109 @@ lt.set("shields", true);
 assert.equal(lt.get("shields"), true);
 assert.equal(lt.get("warp"), false);
 assert.equal(cairn.features && Object.keys(cairn.features).length, 0, "no feature set is claimed yet");
+
+// --- 3.2.4 events: a button's event is `click`; `press` still hears it
+const mountOn = (tree, el) => { el._mount(tree); return el; };
+const btn = mountOn("T1", cairn.Button({ text: "go" }));
+const seenClick = [], seenPress = [];
+btn.on("click", (e) => seenClick.push(e.type));
+btn.on("press", (e) => seenPress.push(e.type));
+hostEvent("T1", btn, "click", undefined);
+assert.deepEqual(seenClick, ["click"], "a host click reaches a click listener");
+assert.deepEqual(seenPress, ["click"], "a press listener hears the click too");
+
+// --- 3.2.4 slider: its buttons work (they listen for click) and it emits change
+const sl2 = mountOn("T2", cairn.Slider({ min: 0, max: 10, step: 2, value: 4 }));
+const changes = [];
+sl2.on("change", (e) => changes.push(e.value));
+hostEvent("T2", sl2.children[2], "click", undefined); // plus
+assert.equal(sl2.value, 6, "the plus button raises the slider");
+hostEvent("T2", sl2.children[0], "click", undefined); // minus
+assert.equal(sl2.value, 4, "the minus button lowers it");
+assert.deepEqual(changes, [6, 4], "a slider emits change with the new value");
+
+// --- 3.2.4 toggle: a click emits change with a boolean
+const tg = mountOn("T3", cairn.Toggle({ text: "shields", value: false }));
+const tchanges = [];
+tg.on("change", (e) => tchanges.push(e.value));
+hostEvent("T3", tg, "click", "down");
+hostEvent("T3", tg, "click", "up");
+assert.deepEqual(tchanges, [true, false], "a toggle emits change with its new state as a boolean");
+
+// --- 3.2.4 log: rows are the lines
+const lg = cairn.Log({ rows: ["a", "b"], max: 5 });
+assert.deepEqual(lg.lines, ["a", "b"], "a log's rows show as its lines");
+assert.equal(lg._props.rows, undefined, "a log sends lines, not rows, to the host");
+
+// --- 3.2.4 bar and gauge: label is the shown text
+assert.equal(cairn.Bar({ value: 3, label: "HP" }).text, "HP", "a bar's label is shown on it");
+assert.equal(cairn.Gauge({ value: 3, label: "HP", text: "shown" }).text, "shown", "an explicit text wins");
+
+// --- 3.2.4 optional radar: the host draws the radar widget natively
+const rd = cairn.Radar({ contacts: [{ id: "x", name: "Probe", bearing: 90, range: 4 }] });
+assert.equal(rd.widget, "radar");
+assert.equal(rd._props.contacts.length, 1, "its contacts are its contacts");
+
+// --- 3.2.17 with a host that animates: a sequence starts each handle when the one before finishes,
+// stop and pause and resume reach the host, and a pause before the start is kept.
+const hostCalls = [];
+const doneFns = {};
+let nextAnim = 0;
+const liveAnim = {
+  tween: (target, to) => { const id = "anim" + ++nextAnim; hostCalls.push(["tween", target, id]); return id; },
+  effect: (target, name) => { const id = "anim" + ++nextAnim; hostCalls.push(["effect", target, name, id]); return id; },
+  stop: (id, opts) => hostCalls.push(["stop", id, !!opts.finish]),
+  pause: (id) => hostCalls.push(["pause", id]),
+  resume: (id) => hostCalls.push(["resume", id]),
+  done: (id, fn) => { doneFns[id] = fn; },
+};
+globalThis.wpmu = { ui: { _raw: { anim: liveAnim, wm: recorder("live.wm"), callback: recorder("live.callback"), catalogue: recorder("live.catalogue") } }, log: { error() {}, warn() {}, info() {} } };
+const live = await import(new URL("../dist/cairn.wpmu.js?live", import.meta.url));
+const tweenedTargets = () => hostCalls.filter((c) => c[0] === "tween").map((c) => c[1]);
+const la = live.Label({ text: "a" });
+const lb = live.Label({ text: "b" });
+const lc = live.Label({ text: "c" });
+const h1 = live.anim.tween(la, { opacity: 0 }, { ms: 100 });
+const h2 = live.anim.tween(lb, { opacity: 0 }, { ms: 100 });
+const seq = live.anim.sequence(h1, h2);
+await new Promise((r) => setTimeout(r, 0));
+assert.deepEqual(tweenedTargets(), [la.id], "a sequence holds the second handle until the first finishes");
+doneFns[h1._hostId]();
+assert.deepEqual(tweenedTargets(), [la.id, lb.id], "the second handle starts when the first finishes");
+assert.equal(seq.done, false, "the sequence waits for the second handle");
+doneFns[h2._hostId]();
+assert.equal(seq.done, true, "the sequence finishes with its last handle");
+assert.equal(h2.done, true);
+
+// stop reaches the host and finishes the handle; onDone sees it
+const h3 = live.anim.tween(lc, { opacity: 0 }, { ms: 100 });
+let stopped = false;
+h3.onDone(() => { stopped = true; });
+await new Promise((r) => setTimeout(r, 0));
+live.anim.stop(h3, { finish: true });
+assert.ok(hostCalls.some((c) => c[0] === "stop" && c[1] === h3._hostId && c[2] === true), "stop reaches the host with finish");
+assert.equal(h3.done, true);
+assert.equal(stopped, true, "a stopped handle calls onDone");
+
+// pause and resume reach the host; a pause made before the start is applied at the start
+live.anim.pause(h3);
+const h4 = live.anim.tween(lc, { opacity: 1 }, { ms: 100 });
+live.anim.pause(h4);
+await new Promise((r) => setTimeout(r, 0));
+assert.ok(hostCalls.some((c) => c[0] === "pause" && c[1] === h4._hostId), "a pause before the start is applied at the start");
+live.anim.resume(h4);
+assert.ok(hostCalls.some((c) => c[0] === "resume" && c[1] === h4._hostId), "resume reaches the host");
+
+// a stopped handle releases the sequence after it, so the next one starts
+const h5 = live.anim.tween(la, { opacity: 0 }, { ms: 100 });
+const h6 = live.anim.tween(lb, { opacity: 0 }, { ms: 100 });
+const seq2 = live.anim.sequence(h5, h6);
+await new Promise((r) => setTimeout(r, 0));
+live.anim.stop(h5);
+await new Promise((r) => setTimeout(r, 0));
+assert.ok(tweenedTargets().filter((t) => t === lb.id).length === 2, "stopping the first handle starts the second");
+live.anim.stop(h6);
+assert.equal(seq2.done, true, "the sequence finishes when its last handle stops");
 
 // --- the ABI's timer and attention entries forward to the host (hosts/cairn.wpmu.js): a fresh
 // copy of the ABI is loaded against a recording host, so these calls do not depend on the rest.
@@ -84,6 +242,200 @@ assert.equal(cairn.features && Object.keys(cairn.features).length, 0, "no featur
   assert.deepEqual(hostCalls, [["timer.after", [250, tick]], ["timer.every", [1000, tick]], ["timer.cancel", [7]]], "timer calls forward their arguments");
   hostAbi.wm.attention("w1", "warn");
   assert.deepEqual(hostCalls.at(-1), ["raw.wm.attention", ["w1", "warn"]], "attention forwards its arguments");
+}
+
+// --- a host recorder for the sections below: each call is logged, and each part can be replaced.
+// loadCairn imports a fresh copy of the bundle against that host (a new module URL per load).
+function makeHost({ supports = () => "none", info = () => ({ windows: [], heads: [], console: null, current: "main" }), anim } = {}) {
+  const calls = [];
+  const cb = {};
+  const fn = (path, ret) => (...args) => { calls.push([path, args]); return ret ? ret(...args) : undefined; };
+  const raw = {
+    wm: {
+      op: fn("wm.op"), patch: fn("wm.patch"), on: fn("wm.on"), info: fn("wm.info", info), window: fn("wm.window"),
+      frame: fn("wm.frame"), data: { get: fn("wm.data.get"), set: fn("wm.data.set") },
+    },
+    callback: fn("callback", (f) => { cb.fn = f; return "cb"; }),
+    catalogue: fn("catalogue", () => ({ label: ["show", "hide", "change"], button: ["click"] })),
+  };
+  if (anim) raw.anim = anim;
+  return { calls, cb, host: { ui: { _raw: raw }, supports, log: { error() {}, warn() {}, info() {} } } };
+}
+let loads = 0;
+async function loadCairn(host) {
+  const saved = globalThis.wpmu;
+  globalThis.wpmu = host;
+  const lib = await import(new URL(`../dist/cairn.wpmu.js?load${++loads}`, import.meta.url));
+  globalThis.wpmu = saved;
+  return lib;
+}
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+// --- L2: the version, the ABI version, the manifest, and the load-time ABI check
+assert.equal(globalThis.wpmu.ui.version, "0.2.0", "cairn.version is semver");
+assert.equal(globalThis.wpmu.ui.abi, 1, "cairn.abi is the ABI version the library needs");
+const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
+assert.deepEqual(manifest, { id: "cairn", version: "0.2.0", abi: 1, requires: { engine: ">=0.1.0-beta9" } }, "the library record states the engine it needs");
+{
+  // A bundle whose ABI declares another version is refused at load, with reason abi_mismatch.
+  const src = readFileSync(new URL("../dist/cairn.wpmu.js", import.meta.url), "utf8");
+  assert.equal(src.split("\n  version: 1,").length - 1, 1, "the bundle carries one ABI version line");
+  const other = src.replace("\n  version: 1,", "\n  version: 2,");
+  const saved = globalThis.wpmu;
+  globalThis.wpmu = makeHost().host;
+  await assert.rejects(import("data:text/javascript," + encodeURIComponent(other)), (e) => e.name === "CairnError" && e.code === "ABI_MISMATCH" && e.reason === "abi_mismatch");
+  globalThis.wpmu = saved;
+}
+
+// --- L3: element states on a host without state support: hover is emulated from hover and leave
+{
+  const H = makeHost();
+  const c = await loadCairn(H.host);
+  const hv = c.Button({ text: "hv" });
+  assert.throws(() => hv.state("sparkle", {}), (e) => e.code === "UNKNOWN_STATE", "an unknown state is refused");
+  hv.state("hover", { fill: "red" });
+  hv.state("focus", { fill: "green" });
+  hv._node(); // rendering the node registers the host callback, as opening a window does
+  hv._mount("TH");
+  const patchesOf = () => H.calls.filter((c2) => c2[0] === "wm.patch").flatMap((c2) => c2[1][1]);
+  const fillSets = () => patchesOf().filter((p) => p.op === "set_prop" && p.node === hv.id && p.prop === "fill").map((p) => p.value);
+  assert.equal(H.calls.some((c2) => c2[0] === "wm.op"), false, "no host state call without host support");
+  H.cb.fn({ tree: "TH", node: hv.id, name: "hover", value: undefined });
+  await tick();
+  assert.deepEqual(fillSets(), ["red"], "hover applies the hover overrides with the element's setter");
+  H.cb.fn({ tree: "TH", node: hv.id, name: "focus", value: undefined });
+  await tick();
+  assert.deepEqual(fillSets(), ["red"], "focus has no effect without host support");
+  H.cb.fn({ tree: "TH", node: hv.id, name: "leave", value: undefined });
+  await tick();
+  assert.deepEqual(fillSets(), ["red", null], "leave restores the value the state replaced (unset, sent as null)");
+  // a container that hears its child's hover does not apply the child's state
+  const parent = c.Stack({});
+  const child = c.Button({ text: "kid" });
+  parent.state("hover", { fill: "blue" });
+  parent.add(child);
+  parent._node();
+  parent._mount("TP");
+  H.cb.fn({ tree: "TP", node: child.id, name: "hover", value: undefined });
+  await tick();
+  assert.equal(H.calls.filter((c2) => c2[0] === "wm.patch").flatMap((c2) => c2[1][1]).some((p) => p.node === parent.id && p.prop === "fill"), false, "a child's hover does not apply its container's hover state");
+}
+
+// --- L3: a host that draws states gets them through wm.op, once mounted in a window
+{
+  const H = makeHost({ supports: (name) => (name === "ui.element.state" ? "full" : "none") });
+  const c = await loadCairn(H.host);
+  const root = c.Stack({});
+  root.windowId = "w9";
+  const b = c.Button({ text: "drawn" });
+  b.state("hover", { fill: "red" });
+  root.add(b);
+  root._mount("TS");
+  assert.deepEqual(H.calls.filter((c2) => c2[0] === "wm.op").map((c2) => c2[1]), [["w9", "state", { node: b.id, states: { hover: { fill: "red" } } }]], "a host with states gets the states map through wm.op");
+}
+
+// --- L4 and L5: change, show and hide reach listeners when the host lists them; reduced motion
+{
+  const H = makeHost();
+  const c = await loadCairn(H.host);
+  const ev = c.Label({ text: "shown" });
+  ev._node(); // rendering subscribes the label to the host events it lists
+  ev._mount("TE");
+  const seen = [];
+  for (const n of ["show", "hide", "change"]) ev.on(n, (e) => seen.push(e.type));
+  H.cb.fn({ tree: "TE", node: ev.id, name: "show", value: undefined });
+  H.cb.fn({ tree: "TE", node: ev.id, name: "hide", value: undefined });
+  H.cb.fn({ tree: "TE", node: ev.id, name: "change", value: 3 });
+  assert.deepEqual(seen, ["show", "hide", "change"], "the host's show, hide and change reach the element");
+  assert.ok(c.Label({ text: "x" })._node().on.show, "a label is subscribed to show when the host lists it");
+  assert.equal(c.Button({ text: "n" })._node().on.show, undefined, "a button the host does not list is not subscribed to show (degrades)");
+  assert.equal(c.reducedMotion(), false, "reduced motion defaults to false");
+}
+{
+  // With reduced motion on, a tween or an effect completes at once on the degrade path, and the host
+  // is not asked to animate. With it off, the host animates.
+  const state = { reducedMotion: true };
+  const animCalls = [];
+  const A = makeHost({
+    info: () => ({ windows: [], heads: [], console: null, current: "main", reducedMotion: state.reducedMotion }),
+    anim: {
+      tween: (...a) => { animCalls.push(["tween", a]); return "t1"; },
+      effect: (...a) => { animCalls.push(["effect", a]); return "e1"; },
+      stop() {}, pause() {}, resume() {}, done() {},
+    },
+  });
+  const c = await loadCairn(A.host);
+  const el = c.Label({ text: "rm" });
+  assert.equal(c.reducedMotion(), true, "cairn.reducedMotion() reads reducedMotion from the host's info");
+  const th = c.anim.tween(el, { opacity: 0.25 }, { ms: 300 });
+  assert.equal(th.done, true, "reduced motion completes a tween at once");
+  assert.equal(el._get("opacity"), 0.25, "the tween's end state is set");
+  assert.equal(c.anim.effect(el, "pulse").done, true, "reduced motion ends an effect at once");
+  assert.deepEqual(animCalls, [], "the host is not asked to animate under reduced motion");
+  state.reducedMotion = false;
+  assert.equal(c.reducedMotion(), false);
+  const tw = c.anim.tween(el, { opacity: 0.5 }, { ms: 300 });
+  assert.equal(tw.done, false, "without reduced motion the host animates");
+  await tick(); // the host call starts at the end of the turn
+  assert.deepEqual(animCalls.map((x) => x[0]), ["tween"], "the host's tween is called");
+}
+
+// --- L7: a toggle's value binds to the host button's state (up or down, from a boolean); a slider's
+// value binds through its label, formatted.
+{
+  const H = makeHost();
+  const c = await loadCairn(H.host);
+  const tg = c.Toggle({ text: "shields" });
+  tg.value = true;
+  assert.equal(tg._props.state, "down", "a toggle's value sets the host state");
+  assert.equal(tg.value, true);
+  tg.bind("value", "gmcp:Char.Shields");
+  assert.equal(tg._bind.state, '=v ? "down" : "up"', "a bound value maps the boolean to up or down, natively");
+  assert.deepEqual(tg._props.scope, { v: "gmcp:Char.Shields" }, "the boolean source is the expression's variable");
+  tg.unbind("value");
+  assert.equal(tg._bind.state, undefined, "unbinding the value unbinds the state");
+  const sl = c.Slider({ min: 0, max: 10, step: 0.5, value: 2 });
+  sl.bind("value", "gmcp:Char.Vitals.hp");
+  assert.equal(sl.children[1]._bind.text, "=fmt(v, 1)", "a slider's label shows the value formatted to the step's decimals");
+  const sl1 = c.Slider({ min: 0, max: 10, step: 1 });
+  sl1.bind("value", "gmcp:Char.Vitals.hp");
+  assert.equal(sl1.children[1]._bind.text, "=fmt(v, 0)", "a whole-number step formats with no decimals");
+}
+
+// --- L8: a gauge's orientation is `orientation`, never `orient`; Bar and Gauge keep min and max as props
+{
+  const g = cairn.Gauge({ max: 100, min: 2, value: 5 });
+  assert.equal(g._props.max, 100, "a gauge's max is a prop");
+  assert.equal(g._props.min, 2, "a gauge's min is a prop");
+  assert.equal(g._layout.max_w, undefined, "a number max is not a layout bound");
+  assert.equal(cairn.Gauge({ vertical: true })._props.orientation, "vertical", "vertical sends orientation");
+  assert.equal(cairn.Gauge({ vertical: true })._props.orient, undefined, "orient is never sent");
+  assert.equal(cairn.Gauge({ orientation: "horizontal" })._props.orientation, "horizontal");
+  assert.equal(cairn.Bar({ value: 3 })._props.orientation, "horizontal", "a bar is horizontal");
+  assert.equal(cairn.Bar({ value: 3 })._props.max, 100, "a bar's max is a prop");
+  assert.throws(() => cairn.Gauge({ orientation: "diagonal" }), (e) => e.code === "UNKNOWN_ORIENTATION", "an unknown orientation is refused");
+  assert.equal(cairn.Label({ size: { w: 10 } })._layout.w, "10c", "a table min or max is still a layout bound");
+  assert.equal(cairn.Label({ max: { w: 5 } })._layout.max_w, "5c");
+}
+
+// --- L6: a textport cannot be hidden
+assert.throws(() => cairn.Textport({ visible: false }), (e) => e.code === "TEXTPORT_ALWAYS_VISIBLE", "a textport with visible false is refused");
+{
+  const tp = cairn.Textport();
+  assert.throws(() => { tp.visible = false; }, (e) => e.code === "TEXTPORT_ALWAYS_VISIBLE", "setting a textport hidden is refused");
+  tp.visible = true;
+  assert.equal(tp.visible, true, "a textport is visible");
+  assert.equal(cairn.Textport({ visible: true }).visible, true);
+}
+
+// --- Workspace.elements holds the elements of the panes; Screen.dispose clears the frame
+{
+  const lbl2 = cairn.Label({ text: "pane" });
+  const ws = cairn.workspace({ title: "t", panes: { id: "p1", element: lbl2 } });
+  assert.deepEqual(ws.elements, [lbl2], "a workspace's elements are its panes' elements");
+  const scr = new cairn.Screen("main");
+  scr.dispose();
+  assert.equal(scr.frame, null, "dispose clears the frame");
 }
 
 console.log("cairn wpmu behaviour: ok");

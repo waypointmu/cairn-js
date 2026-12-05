@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // widgets: The widget set: Console, Label, Gauge, Button, Input, List, Tree, Table, Map, Radar, Image, Scene, Editor, Menubar, Statusbar, Elbow, Band.
 
-import { hooks } from "./core";
-import { Verb } from "./data";
+import { UIEvent, dispatchEvent, hooks } from "./core";
+import { Computed, Verb } from "./data";
 import { Container, Element, accessors } from "./element";
+import { CairnError } from "./errors";
 
 // ---------------------------------------------------------------------------------------------
 // Widgets.
@@ -56,10 +57,15 @@ export function Label(p: Record<string, any> = {}): Element {
  * @returns The gauge.
  */
 export function Gauge(p: Record<string, any> = {}): Element {
-  const { vertical, ...rest } = p;
-  const g = new Element("gauge", "gauge", { value: 0, ...rest });
-  if (vertical) g._apply("orient", "v");
-  return g;
+  const { vertical, orientation, label, ...rest } = p;
+  // GMCP+ 3.2.4 gives a gauge a `label` that is shown on it; the host's `label` is the accessible name.
+  if (label !== undefined && rest.text === undefined) rest.text = label;
+  const orient = orientation ?? (vertical ? "vertical" : undefined);
+  if (orient !== undefined && orient !== "horizontal" && orient !== "vertical") {
+    throw new CairnError("UNKNOWN_ORIENTATION", `a gauge's orientation is horizontal or vertical: ${String(orient)}`);
+  }
+  // The host's name is `orientation` (never `orient`), as GMCP+ 3.2.4 names it.
+  return new Element("gauge", "gauge", { value: 0, ...rest, ...(label !== undefined ? { label } : {}), ...(orient !== undefined ? { orientation: orient } : {}) });
 }
 
 /**
@@ -130,7 +136,7 @@ export function Map_(p: Record<string, any> = {}): Element {
 }
 
 /**
- * A radar: contacts around a point.
+ * A radar: contacts around a point. The host draws it natively (the `radar` widget).
  * @param p Props, such as `range` and `contacts`.
  * @returns The radar.
  */
@@ -226,9 +232,70 @@ export function Bar(p: Record<string, any> = {}): Element {
  * @param p Props: `text`, `value` and the rest of {@link Button}'s props.
  * @returns The toggle.
  */
-export function Toggle(p: Record<string, any> = {}): Element {
-  const { text, value, ...rest } = p;
-  return Button({ text: text ?? "", toggle: true, state: value ? "down" : "up", ...rest });
+/**
+ * A two-state toggle. Its value is bound to the host button's `state`.
+ */
+export class ToggleElement extends Element {
+  /**
+   * @param p Props: `text`, `value` (a boolean), `role` and the rest of {@link Button}'s props.
+   */
+  constructor(p: Record<string, any> = {}) {
+    const { text, value, role, ...rest } = p;
+    super("button", "button", { text: text ?? "", toggle: true, state: value ? "down" : "up", ...rest });
+    if (role) this._apply("style", { ...(rest.style || {}), fill: role });
+    // The host sends a toggle's click with its new state ("down" or "up"); GMCP+ 3.2.4 names the
+    // event `change`, with the value as a boolean.
+    this.on("click", (e: UIEvent) => dispatchEvent(this, { type: "change", target: this, value: e.value === "down", stopPropagation() {} }));
+  }
+
+  /** The toggle's value: true when it is down. Setting it sets the host button's `state`. */
+  get value(): boolean {
+    return this._get("state") === "down";
+  }
+  /**
+   * Sets the toggle's value.
+   *
+   * @param v True to press it down.
+   */
+  set value(v: boolean) {
+    this._set("state", v ? "down" : "up");
+  }
+
+  /**
+   * Binds the value to data or a computed value. It binds the host button's `state` ("down" for
+   * true, "up" for false), through a native expression, so the host evaluates it.
+   *
+   * @param prop `value`, or any other property as {@link Element.bind} takes it.
+   * @param source The data source, or a computed value.
+   * @returns This toggle.
+   */
+  bind(prop: string, source: string | Computed): this {
+    if (prop !== "value") return super.bind(prop, source);
+    const mapped = source instanceof Computed
+      ? new Computed(`(${source.expr}) ? "down" : "up"`, source.vars)
+      : new Computed('v ? "down" : "up"', { v: source });
+    return super.bind("state", mapped);
+  }
+
+  /**
+   * Removes the binding of `value` (or of another property, as {@link Element.unbind}).
+   *
+   * @param prop The property name.
+   * @returns This toggle.
+   */
+  unbind(prop: string): this {
+    return super.unbind(prop === "value" ? "state" : prop);
+  }
+}
+
+/**
+ * A two-state toggle: a button with its toggle flag set.
+ *
+ * @param p Props: `text`, `value` and the rest of {@link Button}'s props.
+ * @returns The toggle.
+ */
+export function Toggle(p: Record<string, any> = {}): ToggleElement {
+  return new ToggleElement(p);
 }
 
 /**
@@ -238,42 +305,74 @@ export function Toggle(p: Record<string, any> = {}): Element {
  * @returns The log.
  */
 export function Log(p: Record<string, any> = {}): ConsoleElement {
-  return Console(p);
+  // GMCP+ 3.2.4 gives a log its `rows`; the console keeps them as `lines`.
+  const { rows, ...rest } = p;
+  return Console(rows !== undefined && rest.lines === undefined ? { ...rest, lines: rows } : rest);
+}
+
+/**
+ * The textport: a console the client owns. It cannot be hidden.
+ */
+export class TextportElement extends ConsoleElement {
+  /**
+   * @param p Props, as {@link Console}. `visible: false` is refused.
+   * @throws {CairnError} `TEXTPORT_ALWAYS_VISIBLE` when `visible` is false.
+   */
+  constructor(p: Record<string, any> = {}) {
+    if (p.visible === false) throw new CairnError("TEXTPORT_ALWAYS_VISIBLE", "a package cannot hide the textport (GMCP+ section 3.2.13)");
+    super("console", "console", { id: "textport", ...p }, { scrollback: "max" });
+  }
+
+  /** Whether the textport is shown. It is always shown; setting it false throws. */
+  get visible(): boolean {
+    return this._get("visible");
+  }
+  /**
+   * Sets whether the textport is shown. Only true is accepted.
+   *
+   * @param v Must be true.
+   * @throws {CairnError} `TEXTPORT_ALWAYS_VISIBLE` when false.
+   */
+  set visible(v: boolean) {
+    if (!v) throw new CairnError("TEXTPORT_ALWAYS_VISIBLE", "a package cannot hide the textport (GMCP+ section 3.2.13)");
+    this._set("visible", v);
+  }
 }
 
 /**
  * The player's text pane. The client owns it (GMCP+ section 3.2.13): a package may give it
- * placement hints, not change its behaviour. A console with the id `textport`.
+ * placement hints, not change its behaviour. A console with the id `textport`. It is always shown:
+ * `visible: false` throws `TEXTPORT_ALWAYS_VISIBLE`.
  *
  * @param p Props, as {@link Console}.
  * @returns The textport.
  */
-export function Textport(p: Record<string, any> = {}): ConsoleElement {
-  return Console({ id: "textport", ...p });
+export function Textport(p: Record<string, any> = {}): TextportElement {
+  return new TextportElement(p);
 }
 
 /**
- * A line graph of recent samples. There is no native graph on the host, so it draws as a line of
- * block characters, with the newest sample last.
- *
- * @degrades Draws as a label of block characters when the host has no graph.
+ * A line graph of recent samples: the host's `graph` widget. `value` is the list of samples, the
+ * newest last; `min` and `max` set the scale.
  */
 export class GraphElement extends Element {
   private _samples: number[] = [];
   private _max: number;
 
   /**
-   * @param p Props: `samples` (the number of samples kept, default 60), `min` and `max`.
+   * @param p Props: `value` (a list of samples, a sample, or a bound source), `samples` (the number
+   * of samples kept, default 60), `min` and `max`.
    */
   constructor(p: Record<string, any> = {}) {
-    super("label", "label", {});
+    const props: Record<string, any> = { value: [], samples: Number(p.samples ?? 60) };
+    if (p.min !== undefined) props.min = Number(p.min);
+    if (p.max !== undefined) props.max = Number(p.max);
+    super("graph", "graph", props);
     this._max = Number(p.samples ?? 60);
-    this._min = Number(p.min ?? 0);
-    this._maxValue = p.max !== undefined ? Number(p.max) : undefined;
-    this._render();
+    if (p.value instanceof Computed || typeof p.value === "string") this.bind("value", p.value);
+    else if (Array.isArray(p.value)) this.set(p.value);
+    else if (p.value !== undefined) this.push(p.value);
   }
-  private _min: number;
-  private _maxValue: number | undefined;
 
   /**
    * Appends a sample and drops the oldest when the graph is full.
@@ -284,7 +383,7 @@ export class GraphElement extends Element {
   push(value: number): this {
     this._samples.push(Number(value));
     if (this._samples.length > this._max) this._samples = this._samples.slice(-this._max);
-    this._render();
+    this._set("value", [...this._samples]);
     return this;
   }
 
@@ -296,18 +395,8 @@ export class GraphElement extends Element {
    */
   set(samples: number[]): this {
     this._samples = samples.map(Number).slice(-this._max);
-    this._render();
+    this._set("value", [...this._samples]);
     return this;
-  }
-
-  private _render(): void {
-    const bars = "▁▂▃▄▅▆▇█";
-    const top = this._maxValue ?? Math.max(this._min + 1, ...this._samples);
-    const span = top - this._min || 1;
-    const text = this._samples
-      .map((v) => bars[Math.max(0, Math.min(7, Math.round(((v - this._min) / span) * 7)))])
-      .join("");
-    this._set("text", text);
   }
 }
 
@@ -371,6 +460,25 @@ export class SliderElement extends Container {
     this._value = next;
     this._label._set("text", String(next));
     for (const fn of this._changes) fn(next);
+    dispatchEvent(this, { type: "change", target: this, value: next, stopPropagation() {} });
+    return this;
+  }
+
+  /**
+   * Binds the value. A bound `value` drives the label's text, formatted with the step's decimals
+   * (the label is the slider's readout). Setting the value by `set` still updates the label, and
+   * the buttons count from the last value set, not the bound one.
+   *
+   * @param prop `value`, or any other property as {@link Element.bind} takes it.
+   * @param source The data source, or a computed value.
+   * @returns This slider.
+   */
+  bind(prop: string, source: string | Computed): this {
+    if (prop !== "value") return super.bind(prop, source);
+    const dp = Math.min(3, (String(this._step).split(".")[1] || "").length);
+    this._label.bind("text", source instanceof Computed
+      ? new Computed(`fmt(${source.expr}, ${dp})`, source.vars)
+      : new Computed(`fmt(v, ${dp})`, { v: source }));
     return this;
   }
 

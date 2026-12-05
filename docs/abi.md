@@ -10,8 +10,10 @@ library never depends on what the host does with them, only on the call shape.
 
 | Entry | Arguments | Host call | Used for |
 |---|---|---|---|
-| `abi.wm.op` | `(windowId, op, arg?)` | `raw.wm.op` | Window operations: title, surface, minimise, restore, maximise, raise, dock, float, tab, close, spec |
-| `abi.wm.info` | `()` | `raw.wm.info` | Window-manager state: windows, screens, current screen, console, heads |
+| `abi.version` | (a value, 1) | the file | The ABI version this file implements; see Versions below |
+| `abi.states.available` | (a flag) | `host.supports("ui.element.state")` | True when the host draws element states through `abi.wm.op` with the `state` operation. wpmu does not yet: cairn emulates hover |
+| `abi.wm.op` | `(windowId, op, arg?)` | `raw.wm.op` | Window operations: title, surface, minimise, restore, maximise, raise, dock, float, tab, close, spec; and `state` (`{node, states}`, where `states` is the map of the overrides of each state) when `abi.states.available` |
+| `abi.wm.info` | `()` | `raw.wm.info` | Window-manager state: windows, screens, current screen, console, heads, and `reducedMotion` (true when the player asks for less motion) |
 | `abi.wm.window` | `(spec, node)` | `raw.wm.window` | Create a window |
 | `abi.wm.focus` | `(windowId, head)` | `raw.wm.focus` | Focus a window on a head |
 | `abi.wm.frame` | `(screen, node)` | `raw.wm.frame` | Set a screen's frame |
@@ -43,6 +45,26 @@ library never depends on what the host does with them, only on the call shape.
 | `abi.timer.cancel` | `(handle)` | `host.timer.cancel` | Stop a timer made by `after` or `every` |
 | `abi.log` | `(level, text)` | `host.log[level]` | Write to the host's log: `error`, `warn` or `info` |
 | `abi.install` | `(api)` | `Object.assign(host.ui, api)` | Publish the library's public API on the host global |
+
+## Versions
+
+Three numbers describe a build, and each changes for its own reason:
+
+- **The ABI version** (`abi.version` in the host file, `abiVersion` in the library, `cairn.abi` to a
+  package) is an integer. It changes when any entry of the table above changes shape: its name, its
+  arguments or its return value. The library checks at load (`src/version.ts`) that the host's
+  `abi.version` equals the one it needs. Otherwise it throws `CairnError` with code `ABI_MISMATCH` and
+  reason `abi_mismatch` (GMCP+ section 3.3.11, Appendix D of the protocol), and does not load.
+- **The cairn version** (`cairn.version`, semver, here `0.2.0`) changes with the library. It does not
+  change the ABI by itself: a library can change behaviour, and the version says so.
+- **The engine requirement** is the minimum engine a host must be at least to run the library, the way
+  a package manager states `engines`, `rust-version` or `requires-python`. It is recorded in
+  `manifest.json` (`requires.engine`, here `>=0.1.0-beta9`). The host checks it when it loads the library,
+  and refuses a library whose requirement it does not meet. The integer ABI check above is the fast check
+  beneath it: the requirement says which engine; the ABI version says which shape of host surface.
+
+When the ABI version changes, `manifest.json` changes too, and the engine requirement is raised to the first
+engine that implements the new shape.
 
 The `timer` entries forward to the `wpmu` global (`host.timer`), not to the UI object: the host
 defines its timers there, and the WaypointMU realm builds `setTimeout` and `setInterval` on them.

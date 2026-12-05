@@ -111,9 +111,12 @@ export type Handler = (e: any) => void;
  */
 export type Off = () => void;
 
-/** @internal Shared between modules; not part of the public API. */
-export const uiToApi: Record<string, string> = { click: "press", pick: "pick", select: "select", change: "change", submit: "submit", toggle: "toggle", resize: "resize", key: "key", link: "link" };
-/** @internal Shared between modules; not part of the public API. */
+/**
+ * @internal Shared between modules; not part of the public API. The host's event names map to the
+ * names of GMCP+ section 3.2.4 (a button's event is `click`).
+ */
+export const uiToApi: Record<string, string> = { click: "click", pick: "pick", select: "select", change: "change", submit: "submit", toggle: "toggle", resize: "resize", key: "key", link: "link" };
+/** @internal Shared between modules; not part of the public API. The old name for `click`, still heard. */
 export const apiToUi: Record<string, string> = { press: "click" };
 
 /** @internal Shared between modules; not part of the public API. */
@@ -140,18 +143,27 @@ export const registry = new Map<string, Element>(); // user and generated ids ->
 /** @internal Shared between modules; not part of the public API. */
 export function onUIEvent(e: { tree: string; node: string; name: string; value: unknown }): void {
   const el = byNode.get(e.tree + "|" + e.node) || null;
-  let stopped = false;
   const evt: UIEvent = {
     type: uiToApi[e.name] || e.name,
     target: el,
     value: e.value,
-    stopPropagation() {
-      stopped = true;
-    },
+    stopPropagation() {},
   };
   if (evt.type === "pick") evt.contact = e.value;
   if (evt.type === "select") evt.item = e.value;
-  let cur: Element | null = el;
+  dispatchEvent(el, evt);
+}
+
+/**
+ * @internal Shared between modules; not part of the public API. Sends an event from `start` up
+ * through its containers, then to the window manager, until a listener stops it.
+ */
+export function dispatchEvent(start: Element | null, evt: UIEvent): void {
+  let stopped = false;
+  evt.stopPropagation = () => {
+    stopped = true;
+  };
+  let cur: Element | null = start;
   while (cur && !stopped) {
     cur._emit(evt);
     cur = cur.parent;

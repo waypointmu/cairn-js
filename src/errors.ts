@@ -10,15 +10,22 @@
 export class CairnError extends Error {
   /** A stable machine-readable code, such as `"UNKNOWN_EASING"` or `"UNSUPPORTED"`. */
   readonly code: string;
+  /**
+   * The reason name from GMCP+ section 3.3.11 (Appendix D of the protocol), or null. Set on
+   * `ABI_MISMATCH`, whose reason is `abi_mismatch`.
+   */
+  readonly reason: string | null;
 
   /**
    * @param code A stable code.
    * @param message A message for people.
+   * @param reason The reason name from the report vocabulary, if the error has one.
    */
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, reason: string | null = null) {
     super(message);
     this.name = "CairnError";
     this.code = code;
+    this.reason = reason;
   }
 }
 
@@ -30,7 +37,7 @@ export class CairnError extends Error {
  * try { value = host.thing(); } catch (e) { if (e.code === "UNSUPPORTED") { value = null; } }
  */
 export class CairnUnsupported extends CairnError {
-  /** The cairn name that is not supported, such as `"anim.progress"`. */
+  /** The cairn name that is not supported, such as `"anim.progress"`. Also the error's `name`. */
   readonly cairnName: string;
   /** The feature set the name belongs to, such as `"animation"` (section 3.2.11). */
   readonly feature: string;
@@ -41,7 +48,8 @@ export class CairnUnsupported extends CairnError {
    */
   constructor(cairnName: string, feature: string) {
     super("UNSUPPORTED", `${cairnName} is not supported on this host (feature ${feature})`);
-    this.name = "CairnUnsupported";
+    // The spec (3.2.10) says the error carries `name`, the cairn name; `cairnName` is the same value.
+    this.name = cairnName;
     this.cairnName = cairnName;
     this.feature = feature;
   }

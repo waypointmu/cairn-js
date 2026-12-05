@@ -1,0 +1,8 @@
+{
+  "id": "cairn",
+  "version": "0.2.0",
+  "abi": 1,
+  "requires": {
+    "engine": ">=0.1.0-beta9"
+  }
+}

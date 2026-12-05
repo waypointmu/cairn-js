@@ -6,8 +6,13 @@ import { abi } from "./host";
 import { CairnError } from "./errors";
 import { DEFAULT_EASE, easeFn } from "./ease";
 
+declare function queueMicrotask(fn: () => void): void;
+
 /** The six standard effects a theme may name (section 3.2.17, theme kinds). */
 export const EFFECTS = ["sweep", "pulse", "blink", "scan", "shimmer", "flicker"] as const;
+
+/** The version-1 animatable properties (section 3.2.17). A tween that names any other is refused. */
+const ANIMATABLE = ["x", "y", "w", "h", "opacity", "scale", "scaleX", "scaleY", "rotation", "fill", "stroke", "glow"];
 
 /** Options for a tween. */
 export interface TweenOptions {
@@ -60,6 +65,14 @@ export class AnimHandle {
   /** The kind of animation: `"tween"`, `"effect"`, `"sequence"` or `"parallel"`. */
   readonly kind: string;
   /** @internal */ _hostId: string | null = null;
+  /** @internal The host call, held until the handle begins (see `_launch`). */
+  _start: (() => void) | null = null;
+  /** @internal True while a sequence has not yet reached this handle. */
+  _held = false;
+  /** @internal Jumps a handle that has not begun to its end state. */
+  _jump: (() => void) | null = null;
+  /** @internal A pause requested before the handle began. */
+  _pausedEarly = false;
   private _listeners: Array<(h: AnimHandle) => void> = [];
 
   /**
@@ -88,7 +101,9 @@ export class AnimHandle {
    */
   stop(opts: { finish?: boolean } = {}): void {
     if (this.done) return;
+    if (this._hostId === null && this._start !== null && opts.finish && this._jump) this._jump();
     if (this._hostId !== null && abi.anim.available) abi.anim.stop(this._hostId, opts);
+    this._start = null;
     this._finish();
   }
 
@@ -96,14 +111,47 @@ export class AnimHandle {
    * Pauses a running animation. A host that cannot pause degrades to a no-op.
    */
   pause(): void {
-    if (!this.done && this._hostId !== null && abi.anim.available) abi.anim.pause(this._hostId);
+    if (this.done) return;
+    if (this._hostId !== null) {
+      if (abi.anim.available) abi.anim.pause(this._hostId);
+    } else if (this._start !== null) {
+      this._pausedEarly = true;
+    }
   }
 
   /**
    * Resumes a paused animation.
    */
   resume(): void {
-    if (!this.done && this._hostId !== null && abi.anim.available) abi.anim.resume(this._hostId);
+    if (this.done) return;
+    if (this._hostId !== null) {
+      if (abi.anim.available) abi.anim.resume(this._hostId);
+    } else {
+      this._pausedEarly = false;
+    }
+  }
+
+  /**
+   * Starts the host call, unless it has started already.
+   * @internal
+   */
+  _begin(): void {
+    const start = this._start;
+    if (start === null || this.done) return;
+    this._start = null;
+    start();
+    if (this._pausedEarly && this._hostId !== null && abi.anim.available) abi.anim.pause(this._hostId);
+  }
+
+  /**
+   * Starts a new handle at the end of the current turn, unless a sequence made in this turn holds
+   * it. A sequence holds every handle after its first.
+   * @internal
+   */
+  _launch(): void {
+    queueMicrotask(() => {
+      if (!this._held) this._begin();
+    });
   }
 
   /** @internal */
@@ -116,6 +164,19 @@ export class AnimHandle {
   }
 }
 
+/**
+ * Whether the player asks for less motion. The host reports it in its window-manager info
+ * (`reducedMotion`); a host that does not report it gives false.
+ *
+ * @returns True when transitions and effects should not animate.
+ * @example
+ * if (cairn.reducedMotion()) { ... }
+ */
+export function reducedMotion(): boolean {
+  const info = abi.wm.info() as { reducedMotion?: unknown } | null;
+  return !!info && info.reducedMotion === true;
+}
+
 /** A handle that is done at once: a degraded animation. */
 function doneNow(kind: string): AnimHandle {
   const h = new AnimHandle(kind);
@@ -123,10 +184,21 @@ function doneNow(kind: string): AnimHandle {
   return h;
 }
 
-/** Validates an options object's easing, duration and loop. */
-function checkTween(opts: TweenOptions): { ms: number; ease: string } {
+/** Refuses a duration outside 0 to 5000 ms (section 3.2.17, rule 5). NaN is refused too. */
+function checkMs(ms: number, what: string): void {
+  if (!(ms >= 0 && ms <= 5000)) throw new CairnError("LIMIT_EXCEEDED", `${what} ms must be 0 to 5000: ${ms}`);
+}
+
+/**
+ * Validates a tween's target properties, duration and easing.
+ * @throws {CairnError} `UNSUPPORTED_PROPERTY`, `LIMIT_EXCEEDED` or `UNKNOWN_EASING`.
+ */
+function checkTween(to: Record<string, unknown>, opts: TweenOptions): { ms: number; ease: string } {
+  for (const k of Object.keys(to || {})) {
+    if (!ANIMATABLE.includes(k)) throw new CairnError("UNSUPPORTED_PROPERTY", `${k} is not an animatable property (section 3.2.17)`);
+  }
   const ms = opts.ms ?? 200;
-  if (ms < 0 || ms > 5000) throw new CairnError("LIMIT_EXCEEDED", `tween ms must be 0 to 5000: ${ms}`);
+  checkMs(ms, "tween");
   const ease = opts.ease ?? DEFAULT_EASE;
   easeFn(ease); // throws UNKNOWN_EASING
   return { ms, ease };
@@ -146,15 +218,20 @@ function checkTween(opts: TweenOptions): { ms: number; ease: string } {
  * anim.tween(el, { y: 410 }, { ms: 350, ease: "outBack" });
  */
 export function tween(target: Tweenable, to: Record<string, unknown>, opts: TweenOptions = {}): AnimHandle {
-  const { ms, ease } = checkTween(opts);
-  if (!abi.anim.available) {
+  const { ms, ease } = checkTween(to, opts);
+  // Reduced motion completes the transition at once, on the same path as a host without animation.
+  if (!abi.anim.available || reducedMotion()) {
     target._tweenFallback(to);
     return doneNow("tween");
   }
   const h = new AnimHandle("tween");
-  h._hostId = abi.anim.tween(target.id, to, { ms, ease, delay: opts.delay ?? 0, loop: opts.loop ?? 0, yoyo: !!opts.yoyo });
-  abi.anim.done(h._hostId, () => h._finish());
+  h._start = () => {
+    h._hostId = abi.anim.tween(target.id, to, { ms, ease, delay: opts.delay ?? 0, loop: opts.loop ?? 0, yoyo: !!opts.yoyo });
+    abi.anim.done(h._hostId, () => h._finish());
+  };
+  h._jump = () => target._tweenFallback(to);
   if (opts.onDone) h.onDone(opts.onDone);
+  h._launch();
   return h;
 }
 
@@ -169,11 +246,15 @@ export function tween(target: Tweenable, to: Record<string, unknown>, opts: Twee
  */
 export function effect(target: Tweenable, name: string, opts: EffectOptions = {}): AnimHandle {
   if (!(EFFECTS as readonly string[]).includes(name)) throw new CairnError("UNKNOWN_EFFECT", `unknown effect: ${name}`);
-  if (!abi.anim.available) return doneNow("effect");
+  checkMs(opts.ms ?? 0, "effect");
+  if (!abi.anim.available || reducedMotion()) return doneNow("effect");
   const h = new AnimHandle("effect");
-  h._hostId = abi.anim.effect(target.id, name, { period: opts.period ?? 1000, ms: opts.ms ?? 0 });
-  abi.anim.done(h._hostId, () => h._finish());
+  h._start = () => {
+    h._hostId = abi.anim.effect(target.id, name, { period: opts.period ?? 1000, ms: opts.ms ?? 0 });
+    abi.anim.done(h._hostId, () => h._finish());
+  };
   if (opts.onDone) h.onDone(opts.onDone);
+  h._launch();
   return h;
 }
 
@@ -186,9 +267,15 @@ export function effect(target: Tweenable, name: string, opts: EffectOptions = {}
  */
 export function sequence(...handles: AnimHandle[]): AnimHandle {
   const out = new AnimHandle("sequence");
+  // Handles after the first start only when the one before them finishes or is stopped.
+  for (const h of handles.slice(1)) h._held = true;
   const step = (i: number): void => {
+    if (out.done) return;
     if (i >= handles.length) return out._finish();
-    handles[i].onDone(() => step(i + 1));
+    const h = handles[i];
+    h._held = false;
+    h._begin();
+    h.onDone(() => step(i + 1));
   };
   step(0);
   return out;
@@ -221,6 +308,34 @@ export function ease(name: string, t: number): number {
 }
 
 /**
+ * Stops an animation. With `finish`, it jumps to its end state first.
+ *
+ * @param handle The handle.
+ * @param opts `finish: true` to jump to the end state.
+ */
+export function stop(handle: AnimHandle, opts: { finish?: boolean } = {}): void {
+  handle.stop(opts);
+}
+
+/**
+ * Pauses an animation. A host that cannot pause degrades to a no-op.
+ *
+ * @param handle The handle.
+ */
+export function pause(handle: AnimHandle): void {
+  handle.pause();
+}
+
+/**
+ * Resumes a paused animation.
+ *
+ * @param handle The handle.
+ */
+export function resume(handle: AnimHandle): void {
+  handle.resume();
+}
+
+/**
  * Animation as a namespace: `cairn.anim.tween(...)`, the same names in JavaScript and Lua.
  */
-export const anim = { tween, effect, sequence, parallel, ease, EFFECTS };
+export const anim = { tween, effect, sequence, parallel, ease, stop, pause, resume, EFFECTS };

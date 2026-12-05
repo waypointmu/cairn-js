@@ -151,7 +151,7 @@ export type Off = () => void;
 *Internal: not part of the public API.*
 
 ```ts
-export const uiToApi: Record<string, string> = { click: "press", pick: "pick", select: "select", change: "change", submit: "submit", toggle: "toggle", resize: "resize", key: "key", link: "link" };
+export const uiToApi: Record<string, string> = { click: "click", pick: "pick", select: "select", change: "change", submit: "submit", toggle: "toggle", resize: "resize", key: "key", link: "link" };
 ```
 
 ## `apiToUi`
@@ -248,6 +248,18 @@ export const registry = new Map<string, Element>(); // user and generated ids ->
 
 ```ts
 export function onUIEvent(e: { tree: string; node: string; name: string; value: unknown }): void {
+```
+
+## `dispatchEvent`
+
+*function*
+
+
+
+*Internal: not part of the public API.*
+
+```ts
+export function dispatchEvent(start: Element | null, evt: UIEvent): void {
 ```
 
 ## `hooks`

@@ -163,7 +163,7 @@ export function Map_(p: Record<string, any> = {}): Element {
 
 *function*
 
-A radar: contacts around a point.
+A radar: contacts around a point. The host draws it natively (the `radar` widget).
 
 - `p`: Props, such as `range` and `contacts`.
 - Returns: The radar.
@@ -276,6 +276,60 @@ A horizontal bar: one value against a maximum. A horizontal gauge on the host.
 export function Bar(p: Record<string, any> = {}): Element {
 ```
 
+## `ToggleElement`
+
+*class*
+
+A two-state toggle. Its value is bound to the host button's `state`.
+
+
+```ts
+export class ToggleElement extends Element {
+```
+
+### `ToggleElement.value`
+
+The toggle's value: true when it is down. Setting it sets the host button's `state`.
+
+
+```ts
+get value(
+```
+
+### `ToggleElement.value`
+
+Sets the toggle's value.
+
+- `v`: True to press it down.
+
+```ts
+set value(
+```
+
+### `ToggleElement.bind`
+
+Binds the value to data or a computed value. It binds the host button's `state` ("down" for
+true, "up" for false), through a native expression, so the host evaluates it.
+
+- `prop`: `value`, or any other property as {@link Element.bind} takes it.
+- `source`: The data source, or a computed value.
+- Returns: This toggle.
+
+```ts
+bind(
+```
+
+### `ToggleElement.unbind`
+
+Removes the binding of `value` (or of another property, as {@link Element.unbind}).
+
+- `prop`: The property name.
+- Returns: This toggle.
+
+```ts
+unbind(
+```
+
 ## `Toggle`
 
 *function*
@@ -286,7 +340,7 @@ A two-state toggle: a button with its toggle flag set.
 - Returns: The toggle.
 
 ```ts
-export function Toggle(p: Record<string, any> = {}): Element {
+export function Toggle(p: Record<string, any> = {}): ToggleElement {
 ```
 
 ## `Log`
@@ -302,28 +356,59 @@ A scrolling log of lines: a console on the host.
 export function Log(p: Record<string, any> = {}): ConsoleElement {
 ```
 
+## `TextportElement`
+
+*class*
+
+The textport: a console the client owns. It cannot be hidden.
+
+
+```ts
+export class TextportElement extends ConsoleElement {
+```
+
+### `TextportElement.visible`
+
+Whether the textport is shown. It is always shown; setting it false throws.
+
+
+```ts
+get visible(
+```
+
+### `TextportElement.visible`
+
+Sets whether the textport is shown. Only true is accepted.
+
+- `v`: Must be true.
+- Throws: {CairnError} `TEXTPORT_ALWAYS_VISIBLE` when false.
+
+```ts
+set visible(
+```
+
 ## `Textport`
 
 *function*
 
 The player's text pane. The client owns it (GMCP+ section 3.2.13): a package may give it
-placement hints, not change its behaviour. A console with the id `textport`.
+placement hints, not change its behaviour. A console with the id `textport`. It is always shown:
+`visible: false` throws `TEXTPORT_ALWAYS_VISIBLE`.
 
 - `p`: Props, as {@link Console}.
 - Returns: The textport.
 
 ```ts
-export function Textport(p: Record<string, any> = {}): ConsoleElement {
+export function Textport(p: Record<string, any> = {}): TextportElement {
 ```
 
 ## `GraphElement`
 
 *class*
 
-A line graph of recent samples. There is no native graph on the host, so it draws as a line of
-block characters, with the newest sample last.
+A line graph of recent samples: the host's `graph` widget. `value` is the list of samples, the
+newest last; `min` and `max` set the scale.
 
-- **Degrades:** Draws as a label of block characters when the host has no graph.
 
 ```ts
 export class GraphElement extends Element {
@@ -395,6 +480,20 @@ Sets the value, clamped to the range, and tells the listeners if it changed.
 
 ```ts
 set(
+```
+
+### `SliderElement.bind`
+
+Binds the value. A bound `value` drives the label's text, formatted with the step's decimals
+(the label is the slider's readout). Setting the value by `set` still updates the label, and
+the buttons count from the last value set, not the bound one.
+
+- `prop`: `value`, or any other property as {@link Element.bind} takes it.
+- `source`: The data source, or a computed value.
+- Returns: This slider.
+
+```ts
+bind(
 ```
 
 ### `SliderElement.onChange`

@@ -11,7 +11,9 @@
 //
 // This file is a script library (ruling R6): it is loaded from disk by lang/js, never compiled
 // into a binary.
+import "./version";
 import { abi } from "./host";
+import { abiVersion, version } from "./version";
 
 declare function queueMicrotask(fn: () => void): void;
 
@@ -42,7 +44,7 @@ import { workspace } from "./workspace";
 // ---------------------------------------------------------------------------------------------
 
 import { Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen } from "./widgets";
-import { anim, tween, effect, sequence, parallel, ease, EFFECTS, AnimHandle } from "./anim";
+import { anim, tween, effect, sequence, parallel, ease, EFFECTS, AnimHandle, reducedMotion } from "./anim";
 import { CairnError, CairnUnsupported } from "./errors";
 import { EASINGS } from "./ease";
 
@@ -52,9 +54,12 @@ import { EASINGS } from "./ease";
  */
 export const features: Record<string, string> = {};
 
-export { Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen, anim, tween, effect, sequence, parallel, ease, EFFECTS, AnimHandle, CairnError, CairnUnsupported, EASINGS };
+export { abiVersion, requiresEngine, version } from "./version";
+
+export { Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen, anim, tween, effect, sequence, parallel, ease, EFFECTS, AnimHandle, CairnError, CairnUnsupported, EASINGS, reducedMotion };
 
 const api = {
+  version, abi: abiVersion, reducedMotion,
   Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen, anim, CairnError, CairnUnsupported, features,
   wm,
   Stack,

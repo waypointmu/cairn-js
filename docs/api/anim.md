@@ -118,6 +118,22 @@ Resumes a paused animation.
 resume(
 ```
 
+## `reducedMotion`
+
+*function*
+
+Whether the player asks for less motion. The host reports it in its window-manager info
+(`reducedMotion`); a host that does not report it gives false.
+
+- Returns: True when transitions and effects should not animate.
+```js
+if (cairn.reducedMotion()) { ... }
+```
+
+```ts
+export function reducedMotion(): boolean {
+```
+
 ## `tween`
 
 *function*
@@ -196,6 +212,43 @@ Evaluates an easing curve.
 export function ease(name: string, t: number): number {
 ```
 
+## `stop`
+
+*function*
+
+Stops an animation. With `finish`, it jumps to its end state first.
+
+- `handle`: The handle.
+- `opts`: `finish: true` to jump to the end state.
+
+```ts
+export function stop(handle: AnimHandle, opts: { finish?: boolean } = {}): void {
+```
+
+## `pause`
+
+*function*
+
+Pauses an animation. A host that cannot pause degrades to a no-op.
+
+- `handle`: The handle.
+
+```ts
+export function pause(handle: AnimHandle): void {
+```
+
+## `resume`
+
+*function*
+
+Resumes a paused animation.
+
+- `handle`: The handle.
+
+```ts
+export function resume(handle: AnimHandle): void {
+```
+
 ## `anim`
 
 *const*
@@ -204,5 +257,5 @@ Animation as a namespace: `cairn.anim.tween(...)`, the same names in JavaScript 
 
 
 ```ts
-export const anim = { tween, effect, sequence, parallel, ease, EFFECTS };
+export const anim = { tween, effect, sequence, parallel, ease, stop, pause, resume, EFFECTS };
 ```

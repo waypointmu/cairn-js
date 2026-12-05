@@ -99,6 +99,7 @@ export function easeFn(name: string | undefined): EaseFn {
   const bez = /^cubic\(([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+)\)$/.exec(name);
   if (bez) {
     const [x1, y1, x2, y2] = bez.slice(1).map(Number);
+    if (![x1, y1, x2, y2].every(Number.isFinite)) throw new CairnError("UNKNOWN_EASING", `cubic() needs four numbers: ${name}`);
     if (x1 < 0 || x1 > 1 || x2 < 0 || x2 > 1) throw new CairnError("UNKNOWN_EASING", `cubic() x values must be 0..1: ${name}`);
     return cubicBezier(x1, y1, x2, y2);
   }

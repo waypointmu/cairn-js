@@ -52,7 +52,8 @@ get windows(
 
 ### `Screen.dispose`
 
-Removes the screen and its windows.
+Clears the screen's frame. The windows on the screen are not closed: close each with its
+`Window.close()`.
 
 
 ```ts

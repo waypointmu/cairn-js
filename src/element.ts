@@ -5,6 +5,11 @@ import { tween, effect as runEffect, AnimHandle } from "./anim";
 import type { TweenOptions, EffectOptions } from "./anim";
 import { Handler, UIEvent, byNode, dispatcher, eventsOf, hooks, queue, registry } from "./core";
 import { Computed, Verb, data } from "./data";
+import { CairnError } from "./errors";
+import { abi } from "./host";
+
+/** The element states of GMCP+ section 3.2.17. */
+export const STATES = ["hover", "down", "focus", "selected"] as const;
 
 // ---------------------------------------------------------------------------------------------
 // Lengths, layout and props.
@@ -60,6 +65,11 @@ export class Element {
   protected _on: Record<string, any> = {};
   protected _handlers = new Map<string, Handler[]>();
   protected _map: Record<string, string>;
+  /** @internal The overrides for each state, by name (see `state`). */
+  _states: Record<string, Record<string, any>> = {};
+  private _hovered = false;
+  private _saved: Record<string, any> = {};
+  private _hoverWired = false;
 
   constructor(kind: string, widget: string, props: Record<string, any> = {}, map: Record<string, string> = {}) {
     this.kind = kind;
@@ -113,12 +123,21 @@ export class Element {
         if (v?.h !== undefined) this._layout.h = len(v.h);
         setLayout();
         break;
+      // A number is the widget's own prop (a gauge's range); a table is the layout bounds.
       case "min":
+        if (typeof v !== "object" || v === null) {
+          setProp(this._map[k] || k, v);
+          break;
+        }
         if (v?.w !== undefined) this._layout.min_w = len(v.w);
         if (v?.h !== undefined) this._layout.min_h = len(v.h);
         setLayout();
         break;
       case "max":
+        if (typeof v !== "object" || v === null) {
+          setProp(this._map[k] || k, v);
+          break;
+        }
         if (v?.w !== undefined) this._layout.max_w = len(v.w);
         if (v?.h !== undefined) this._layout.max_h = len(v.h);
         setLayout();
@@ -265,6 +284,72 @@ export class Element {
 
   _emit(e: UIEvent): void {
     for (const fn of this._handlers.get(e.type) || []) fn(e);
+    // `press` was the name for `click` before GMCP+ 3.2.4 fixed it; listeners on it still hear clicks.
+    if (e.type === "click") for (const fn of this._handlers.get("press") || []) fn(e);
+  }
+
+  /**
+   * Sets the property overrides for one state of this element (GMCP+ section 3.2.17). On a host that
+   * draws states (`abi.states.available`), the host applies them. Otherwise hover is emulated: the
+   * overrides are applied on hover and the previous values are restored on leave, through the same
+   * setter as `el.<prop>`. `down`, `focus` and `selected` have no effect without host support.
+   *
+   * @param name One of `hover`, `down`, `focus`, `selected`.
+   * @param props The property values the state sets, by name.
+   * @returns This node.
+   * @throws {CairnError} `UNKNOWN_STATE` for another name.
+   *
+   * @example
+   * btn.state("hover", { style: { fill: "accent" } });
+   */
+  state(name: string, props: Record<string, any>): this {
+    if (!(STATES as readonly string[]).includes(name)) throw new CairnError("UNKNOWN_STATE", `unknown state: ${name}`);
+    this._states[name] = { ...(this._states[name] || {}), ...props };
+    if (abi.states.available) {
+      this._sendStates();
+    } else if (name === "hover") {
+      if (!this._hoverWired) {
+        this._hoverWired = true;
+        // Only the element the event names reacts; the same event bubbles to its containers.
+        this.on("hover", (e: UIEvent) => { if (e.target === this) this._hover(true); });
+        this.on("leave", (e: UIEvent) => { if (e.target === this) this._hover(false); });
+      }
+      if (this._tree) this._replace(); // the node now subscribes to hover and leave
+    }
+    return this;
+  }
+
+  /** Applies the hover overrides, or restores the values they replaced. @internal */
+  _hover(on: boolean): void {
+    const over = this._states.hover || {};
+    if (on && !this._hovered) {
+      this._hovered = true;
+      this._saved = {};
+      for (const k of Object.keys(over)) this._saved[k] = this._get(k);
+      for (const k of Object.keys(over)) this._set(k, over[k]);
+    } else if (!on && this._hovered) {
+      this._hovered = false;
+      for (const k of Object.keys(this._saved)) this._set(k, this._saved[k]);
+      this._saved = {};
+    }
+  }
+
+  /** The window this node is in, found through its containers; null before it is in one. @internal */
+  _windowId(): string | null {
+    let p: any = this.parent;
+    while (p && !("windowId" in p)) p = p.parent;
+    return p && p.windowId ? String(p.windowId) : null;
+  }
+
+  /**
+   * Sends the element's `states` map (the overrides of each state, by name) to a host that draws
+   * states. The host's element prop is `states`; a button's own `state` (up or down) is separate.
+   * @internal
+   */
+  _sendStates(): void {
+    const win = this._windowId();
+    if (!this._tree || win === null) return;
+    abi.wm.op(win, "state", { node: this.id, states: { ...this._states } });
   }
 
   /** Per-display adaptations: { tui: {...}, reader: {...}, narrow: {...}, gui: {...} }, chosen by the engine. */
@@ -332,6 +417,11 @@ export class Element {
     const on: Record<string, any> = {};
     for (const ev of eventsOf(this.widget)) on[ev] = { callback: dispatcher() };
     for (const ev of Object.keys(this._on)) on[ev] = { ...(on[ev] || {}), ...this._on[ev] };
+    // Emulated hover (no host states) needs the host's hover and leave events for this node.
+    if (!abi.states.available && this._states.hover) {
+      on.hover = { callback: dispatcher() };
+      on.leave = { callback: dispatcher() };
+    }
     const n: any = { id: this.id, widget: this.widget, props: { ...this._props }, on };
     if (Object.keys(this._bind).length) n.bind = { ...this._bind };
     if (Object.keys(this._layout).length) n.layout = { ...this._layout };
@@ -341,6 +431,7 @@ export class Element {
   _mount(tree: string): void {
     this._tree = tree;
     byNode.set(tree + "|" + this.id, this);
+    if (abi.states.available && Object.keys(this._states).length) this._sendStates();
   }
 
   _unmount(): void {
