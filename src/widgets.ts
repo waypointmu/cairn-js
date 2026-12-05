@@ -237,6 +237,8 @@ export function Bar(p: Record<string, any> = {}): Element {
  * A two-state toggle. Its value is bound to the host button's `state`.
  */
 export class ToggleElement extends Element {
+  private _ownChange = false;
+
   /**
    * @param p Props: `text`, `value` (a boolean), `role` and the rest of {@link Button}'s props.
    */
@@ -246,7 +248,27 @@ export class ToggleElement extends Element {
     if (role) this._apply("style", { ...(rest.style || {}), fill: role });
     // The host sends a toggle's click with its new state ("down" or "up"); GMCP+ 3.2.4 names the
     // event `change`, with the value as a boolean.
-    this.on("click", (e: UIEvent) => dispatchEvent(this, { type: "change", target: this, value: e.value === "down", stopPropagation() {} }));
+    this.on("click", (e: UIEvent) => {
+      this._ownChange = true;
+      try {
+        dispatchEvent(this, { type: "change", target: this, value: e.value === "down", stopPropagation() {} });
+      } finally {
+        this._ownChange = false;
+      }
+    });
+  }
+
+  /**
+   * Delivers an event to this toggle's listeners. A `change` from the host is stopped here: the toggle
+   * emits its own change from its click, so a package hears one change per click.
+   * @internal
+   */
+  _emit(e: UIEvent): void {
+    if (e.type === "change" && !this._ownChange) {
+      e.stopPropagation();
+      return;
+    }
+    super._emit(e);
   }
 
   /** The toggle's value: true when it is down. Setting it sets the host button's `state`. */

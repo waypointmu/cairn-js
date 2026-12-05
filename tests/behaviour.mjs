@@ -422,6 +422,22 @@ assert.deepEqual(manifest, { id: "cairn", version: "0.2.0", abi: 17, requires: {
   assert.equal(sl1.children[1]._bind.text, "=fmt(v, 0)", "a whole-number step formats with no decimals");
 }
 
+// --- a toggle emits one change per click: the host's own change for the toggle is not forwarded
+{
+  const H = makeHost();
+  const c = await loadCairn(H.host);
+  const tg = c.Toggle({ text: "t" });
+  tg._node(); // rendering registers the host callback and subscribes the toggle to change
+  tg._mount("TT");
+  const seen = [];
+  tg.on("change", (e) => seen.push(e.value));
+  H.cb.fn({ tree: "TT", node: tg.id, name: "click", value: "down" });
+  H.cb.fn({ tree: "TT", node: tg.id, name: "change", value: "down" });
+  H.cb.fn({ tree: "TT", node: tg.id, name: "click", value: "up" });
+  H.cb.fn({ tree: "TT", node: tg.id, name: "change", value: "up" });
+  assert.deepEqual(seen, [true, false], "a package hears exactly one change per click");
+}
+
 // --- L8: a gauge's orientation is `orientation`, never `orient`; Bar and Gauge keep min and max as props
 {
   const g = cairn.Gauge({ max: 100, min: 2, value: 5 });

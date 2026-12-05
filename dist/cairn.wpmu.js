@@ -1554,9 +1554,29 @@ var ToggleElement = class extends Element {
   constructor(p = {}) {
     const { text, value, role, ...rest } = p;
     super("button", "button", { text: text ?? "", toggle: true, state: value ? "down" : "up", ...rest });
+    __publicField(this, "_ownChange", false);
     if (role) this._apply("style", { ...rest.style || {}, fill: role });
-    this.on("click", (e) => dispatchEvent(this, { type: "change", target: this, value: e.value === "down", stopPropagation() {
-    } }));
+    this.on("click", (e) => {
+      this._ownChange = true;
+      try {
+        dispatchEvent(this, { type: "change", target: this, value: e.value === "down", stopPropagation() {
+        } });
+      } finally {
+        this._ownChange = false;
+      }
+    });
+  }
+  /**
+   * Delivers an event to this toggle's listeners. A `change` from the host is stopped here: the toggle
+   * emits its own change from its click, so a package hears one change per click.
+   * @internal
+   */
+  _emit(e) {
+    if (e.type === "change" && !this._ownChange) {
+      e.stopPropagation();
+      return;
+    }
+    super._emit(e);
   }
   /** The toggle's value: true when it is down. Setting it sets the host button's `state`. */
   get value() {
