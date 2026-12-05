@@ -64,4 +64,26 @@ assert.equal(lt.get("shields"), true);
 assert.equal(lt.get("warp"), false);
 assert.equal(cairn.features && Object.keys(cairn.features).length, 0, "no feature set is claimed yet");
 
+// --- the ABI's timer and attention entries forward to the host (hosts/cairn.wpmu.js): a fresh
+// copy of the ABI is loaded against a recording host, so these calls do not depend on the rest.
+{
+  const hostCalls = [];
+  const rec = (path) => new Proxy(() => undefined, {
+    get: (_, k) => rec(path + "." + String(k)),
+    apply: (_, __, args) => { hostCalls.push([path, args]); return path === "timer.after" ? 7 : path === "timer.every" ? 8 : undefined; },
+  });
+  const saved = globalThis.wpmu;
+  globalThis.wpmu = { ui: { _raw: rec("raw") }, timer: rec("timer"), log: { error() {}, warn() {}, info() {} } };
+  const { abi: hostAbi } = await import(new URL("../hosts/cairn.wpmu.js?timer-entries", import.meta.url));
+  globalThis.wpmu = saved;
+  for (const n of ["after", "every", "cancel"]) assert.equal(typeof hostAbi.timer[n], "function", `abi.timer.${n} exists`);
+  const tick = () => {};
+  assert.equal(hostAbi.timer.after(250, tick), 7, "after returns the host's handle");
+  assert.equal(hostAbi.timer.every(1000, tick), 8, "every returns the host's handle");
+  hostAbi.timer.cancel(7);
+  assert.deepEqual(hostCalls, [["timer.after", [250, tick]], ["timer.every", [1000, tick]], ["timer.cancel", [7]]], "timer calls forward their arguments");
+  hostAbi.wm.attention("w1", "warn");
+  assert.deepEqual(hostCalls.at(-1), ["raw.wm.attention", ["w1", "warn"]], "attention forwards its arguments");
+}
+
 console.log("cairn wpmu behaviour: ok");

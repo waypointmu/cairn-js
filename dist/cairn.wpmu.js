@@ -29,6 +29,8 @@ var abi = {
     patch: (...a) => raw.wm.patch(...a),
     // on(handler): subscribe to window-manager events.
     on: (...a) => raw.wm.on(...a),
+    // attention(windowId, level): flag a window that needs the user's eye; level "clear" removes it.
+    attention: (...a) => raw.wm.attention(...a),
     data: {
       // get(path): read package data.
       get: (...a) => raw.wm.data.get(...a),
@@ -73,6 +75,13 @@ var abi = {
   catalogue: (...a) => raw.catalogue(...a),
   // callback(fn): register a callback with the host; returns an id.
   callback: (...a) => raw.callback(...a),
+  // timer: the host's timers, from the wpmu global (not the UI raw object). after(ms, fn) and
+  // every(ms, fn) return a handle; cancel(handle) stops either.
+  timer: {
+    after: (...a) => host.timer.after(...a),
+    every: (...a) => host.timer.every(...a),
+    cancel: (...a) => host.timer.cancel(...a)
+  },
   // log(level, text): write to the host's log. level is "error", "warn" or "info".
   log: (level, text) => host.log[level](text),
   // install(api): publish the library's public API on the host global (wpmu.ui).
