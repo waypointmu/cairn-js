@@ -10,9 +10,12 @@ library never depends on what the host does with them, only on the call shape.
 
 | Entry | Arguments | Host call | Used for |
 |---|---|---|---|
-| `abi.version` | (a value, 1) | the file | The ABI version this file implements; see Versions below |
-| `abi.states.available` | (a flag) | `host.supports("ui.element.state")` | True when the host draws element states through `abi.wm.op` with the `state` operation. wpmu does not yet: cairn emulates hover |
-| `abi.wm.op` | `(windowId, op, arg?)` | `raw.wm.op` | Window operations: title, surface, minimise, restore, maximise, raise, dock, float, tab, close, spec; and `state` (`{node, states}`, where `states` is the map of the overrides of each state) when `abi.states.available` |
+| `abi.version` | (a value, 17) | the file | The ABI version this file implements; see Versions below |
+| `abi.el.bind` | `(name, prop, source)` | `host.ui.el.bind` | Bind an element's property to data, by element name |
+| `abi.el.set` | `(name, props)` | `host.ui.el.set` | Set an element's props by element name; the library sends `states` (each state's overrides) |
+| `abi.el.setState` | `(name, state, on)` | `host.ui.el.setState` | Mark a state of an element as holding or not. Present only when the host draws element states: its absence means cairn emulates hover |
+| `abi.gmcp.supportReport` | `(pkg, items)` | `host.gmcp.supportReport` | Report degraded items (`{kind, name, reason}`) to the client; `pkg` `""` is the client as a whole. A no-op when the host has none |
+| `abi.wm.op` | `(windowId, op, arg?)` | `raw.wm.op` | Window operations: title, surface, minimise, restore, maximise, raise, dock, float, tab, close, spec |
 | `abi.wm.info` | `()` | `raw.wm.info` | Window-manager state: windows, screens, current screen, console, heads, and `reducedMotion` (true when the player asks for less motion) |
 | `abi.wm.window` | `(spec, node)` | `raw.wm.window` | Create a window |
 | `abi.wm.focus` | `(windowId, head)` | `raw.wm.focus` | Focus a window on a head |

@@ -12,14 +12,8 @@ const raw = host.ui._raw;
 // the calls the library made before this layer existed.
 export const abi = {
   // version: the ABI version this file implements. The library checks it at load against the
-  // version it needs (src/index.ts, `abiVersion`). Bump it when any entry changes shape (docs/abi.md).
-  version: 1,
-  // states.available: true when the host draws element states (the `state` operation of
-  // wm.op). The host states it through `supports`; wpmu reports "full" for the name below once it
-  // implements the operation. When false, the library emulates hover and leave (see stubs.md).
-  states: {
-    available: typeof host.supports === "function" && host.supports("ui.element.state") === "full",
-  },
+  // version it needs (src/version.ts, `abiVersion`). Bump it when any entry changes shape (docs/abi.md).
+  version: 17,
   wm: {
     // op(windowId, op, arg?): window operations (title, surface, dock, float, tab, close, ...).
     op: (...a) => raw.wm.op(...a),
@@ -78,6 +72,17 @@ export const abi = {
     // done(animationId, fn): call fn once the animation finishes or stops.
     done: (...a) => raw.anim.done(...a),
   },
+  // el: the host's element entries, by element name (the node's id), not by window id. setState
+  // exists only when the host draws element states; its absence is how the library knows to emulate
+  // hover (src/element.ts checks `abi.el.setState !== undefined`).
+  el: {
+    // bind(name, prop, source): bind a property of the element to data.
+    bind: (...a) => host.ui.el.bind(...a),
+    // set(name, props): set the element's props, including `states` (the overrides of each state).
+    set: (...a) => host.ui.el.set(...a),
+    // setState(name, state, on): mark a state of the element as holding or not.
+    ...(typeof host.ui.el?.setState === "function" ? { setState: (...a) => host.ui.el.setState(...a) } : {}),
+  },
   workspace: {
     // open(spec, onEvent): open a workspace; returns its tree id.
     open: (...a) => raw.workspace.open(...a),
@@ -94,6 +99,11 @@ export const abi = {
     after: (...a) => host.timer.after(...a),
     every: (...a) => host.timer.every(...a),
     cancel: (...a) => host.timer.cancel(...a),
+  },
+  // gmcp.supportReport(pkg, items): report what cairn degraded (GMCP+ 3.3.11). pkg "" is the client
+  // as a whole. Without a host report, the call does nothing (the degrade keeps the end state).
+  gmcp: {
+    supportReport: typeof host.gmcp?.supportReport === "function" ? (...a) => host.gmcp.supportReport(...a) : () => undefined,
   },
   // log(level, text): write to the host's log. level is "error", "warn" or "info".
   log: (level, text) => host.log[level](text),

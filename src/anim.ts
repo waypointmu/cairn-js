@@ -5,6 +5,7 @@
 import { abi } from "./host";
 import { CairnError } from "./errors";
 import { DEFAULT_EASE, easeFn } from "./ease";
+import { reportDegraded } from "./report";
 
 declare function queueMicrotask(fn: () => void): void;
 
@@ -177,6 +178,11 @@ export function reducedMotion(): boolean {
   return !!info && info.reducedMotion === true;
 }
 
+/** Reports that the host does not animate (once per library load); the end state is shown instead. */
+function degradedAnimation(): void {
+  reportDegraded("feature", "animation", "not_implemented");
+}
+
 /** A handle that is done at once: a degraded animation. */
 function doneNow(kind: string): AnimHandle {
   const h = new AnimHandle(kind);
@@ -219,8 +225,13 @@ function checkTween(to: Record<string, unknown>, opts: TweenOptions): { ms: numb
  */
 export function tween(target: Tweenable, to: Record<string, unknown>, opts: TweenOptions = {}): AnimHandle {
   const { ms, ease } = checkTween(to, opts);
+  if (!abi.anim.available) {
+    degradedAnimation();
+    target._tweenFallback(to);
+    return doneNow("tween");
+  }
   // Reduced motion completes the transition at once, on the same path as a host without animation.
-  if (!abi.anim.available || reducedMotion()) {
+  if (reducedMotion()) {
     target._tweenFallback(to);
     return doneNow("tween");
   }
@@ -247,7 +258,11 @@ export function tween(target: Tweenable, to: Record<string, unknown>, opts: Twee
 export function effect(target: Tweenable, name: string, opts: EffectOptions = {}): AnimHandle {
   if (!(EFFECTS as readonly string[]).includes(name)) throw new CairnError("UNKNOWN_EFFECT", `unknown effect: ${name}`);
   checkMs(opts.ms ?? 0, "effect");
-  if (!abi.anim.available || reducedMotion()) return doneNow("effect");
+  if (!abi.anim.available) {
+    degradedAnimation();
+    return doneNow("effect");
+  }
+  if (reducedMotion()) return doneNow("effect");
   const h = new AnimHandle("effect");
   h._start = () => {
     h._hostId = abi.anim.effect(target.id, name, { period: opts.period ?? 1000, ms: opts.ms ?? 0 });

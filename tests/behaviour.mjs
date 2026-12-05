@@ -246,7 +246,7 @@ assert.equal(seq2.done, true, "the sequence finishes when its last handle stops"
 
 // --- a host recorder for the sections below: each call is logged, and each part can be replaced.
 // loadCairn imports a fresh copy of the bundle against that host (a new module URL per load).
-function makeHost({ supports = () => "none", info = () => ({ windows: [], heads: [], console: null, current: "main" }), anim } = {}) {
+function makeHost({ info = () => ({ windows: [], heads: [], console: null, current: "main" }), anim, states = false } = {}) {
   const calls = [];
   const cb = {};
   const fn = (path, ret) => (...args) => { calls.push([path, args]); return ret ? ret(...args) : undefined; };
@@ -259,7 +259,10 @@ function makeHost({ supports = () => "none", info = () => ({ windows: [], heads:
     catalogue: fn("catalogue", () => ({ label: ["show", "hide", "change"], button: ["click"] })),
   };
   if (anim) raw.anim = anim;
-  return { calls, cb, host: { ui: { _raw: raw }, supports, log: { error() {}, warn() {}, info() {} } } };
+  // ui.el: the element entries. setState is present only on a host that draws element states.
+  const el = { bind: fn("el.bind"), set: fn("el.set"), ...(states ? { setState: fn("el.setState") } : {}) };
+  const gmcp = { supportReport: fn("gmcp.supportReport") };
+  return { calls, cb, host: { ui: { _raw: raw, el }, gmcp, log: { error() {}, warn() {}, info() {} } } };
 }
 let loads = 0;
 async function loadCairn(host) {
@@ -273,14 +276,14 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 
 // --- L2: the version, the ABI version, the manifest, and the load-time ABI check
 assert.equal(globalThis.wpmu.ui.version, "0.2.0", "cairn.version is semver");
-assert.equal(globalThis.wpmu.ui.abi, 1, "cairn.abi is the ABI version the library needs");
+assert.equal(globalThis.wpmu.ui.abi, 17, "cairn.abi is the ABI version the library needs");
 const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-assert.deepEqual(manifest, { id: "cairn", version: "0.2.0", abi: 1, requires: { engine: ">=0.1.0-beta9" } }, "the library record states the engine it needs");
+assert.deepEqual(manifest, { id: "cairn", version: "0.2.0", abi: 17, requires: { engine: ">=0.1.0-beta9" } }, "the library record states the engine it needs");
 {
   // A bundle whose ABI declares another version is refused at load, with reason abi_mismatch.
   const src = readFileSync(new URL("../dist/cairn.wpmu.js", import.meta.url), "utf8");
-  assert.equal(src.split("\n  version: 1,").length - 1, 1, "the bundle carries one ABI version line");
-  const other = src.replace("\n  version: 1,", "\n  version: 2,");
+  assert.equal(src.split("\n  version: 17,").length - 1, 1, "the bundle carries one ABI version line");
+  const other = src.replace("\n  version: 17,", "\n  version: 2,");
   const saved = globalThis.wpmu;
   globalThis.wpmu = makeHost().host;
   await assert.rejects(import("data:text/javascript," + encodeURIComponent(other)), (e) => e.name === "CairnError" && e.code === "ABI_MISMATCH" && e.reason === "abi_mismatch");
@@ -321,17 +324,34 @@ assert.deepEqual(manifest, { id: "cairn", version: "0.2.0", abi: 1, requires: { 
   assert.equal(H.calls.filter((c2) => c2[0] === "wm.patch").flatMap((c2) => c2[1][1]).some((p) => p.node === parent.id && p.prop === "fill"), false, "a child's hover does not apply its container's hover state");
 }
 
-// --- L3: a host that draws states gets them through wm.op, once mounted in a window
+// --- L3: a host that draws states gets the states map through el.set, by element name, and is not
+// emulated; no hover subscription is needed
 {
-  const H = makeHost({ supports: (name) => (name === "ui.element.state" ? "full" : "none") });
+  const H = makeHost({ states: true });
   const c = await loadCairn(H.host);
-  const root = c.Stack({});
-  root.windowId = "w9";
   const b = c.Button({ text: "drawn" });
   b.state("hover", { fill: "red" });
-  root.add(b);
-  root._mount("TS");
-  assert.deepEqual(H.calls.filter((c2) => c2[0] === "wm.op").map((c2) => c2[1]), [["w9", "state", { node: b.id, states: { hover: { fill: "red" } } }]], "a host with states gets the states map through wm.op");
+  b._mount("TS");
+  await tick();
+  assert.deepEqual(H.calls.filter((c2) => c2[0] === "el.set").map((c2) => c2[1]), [[b.id, { states: { hover: { fill: "red" } } }]], "the states map goes to the host by element name");
+  assert.equal(H.calls.some((c2) => c2[0] === "wm.op"), false, "no window operation is used for states");
+  assert.equal(b._node().on.hover, undefined, "a host that draws states needs no emulated hover subscription");
+}
+
+// --- the degraded widgets and the animation fallback are reported to the client once each
+{
+  const H = makeHost();
+  const c = await loadCairn(H.host);
+  c.Joystick();
+  c.Joystick();
+  c.Lights({ names: ["x"] });
+  c.anim.tween(c.Label({ text: "r" }), { opacity: 0 }, { ms: 10 });
+  const reports = H.calls.filter((c2) => c2[0] === "gmcp.supportReport").map((c2) => c2[1]);
+  assert.deepEqual(reports, [
+    ["", [{ kind: "widget", name: "joystick", reason: "unsupported_widget" }]],
+    ["", [{ kind: "widget", name: "lights", reason: "unsupported_widget" }]],
+    ["", [{ kind: "feature", name: "animation", reason: "not_implemented" }]],
+  ], "a degraded item is reported once, with pkg \"\" for the client");
 }
 
 // --- L4 and L5: change, show and hide reach listeners when the host lists them; reduced motion
@@ -348,7 +368,7 @@ assert.deepEqual(manifest, { id: "cairn", version: "0.2.0", abi: 1, requires: { 
   H.cb.fn({ tree: "TE", node: ev.id, name: "change", value: 3 });
   assert.deepEqual(seen, ["show", "hide", "change"], "the host's show, hide and change reach the element");
   assert.ok(c.Label({ text: "x" })._node().on.show, "a label is subscribed to show when the host lists it");
-  assert.equal(c.Button({ text: "n" })._node().on.show, undefined, "a button the host does not list is not subscribed to show (degrades)");
+  assert.ok(c.Button({ text: "n" })._node().on.show, "every element is subscribed to show, change and hide, without gating on the listing");
   assert.equal(c.reducedMotion(), false, "reduced motion defaults to false");
 }
 {

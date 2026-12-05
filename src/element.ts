@@ -7,6 +7,12 @@ import { Handler, UIEvent, byNode, dispatcher, eventsOf, hooks, queue, registry 
 import { Computed, Verb, data } from "./data";
 import { CairnError } from "./errors";
 import { abi } from "./host";
+import { reportDegraded } from "./report";
+
+declare function queueMicrotask(fn: () => void): void;
+
+/** The events every element is subscribed to on the host: a value change, and show and hide. */
+const LIFECYCLE_EVENTS = ["change", "show", "hide"];
 
 /** The element states of GMCP+ section 3.2.17. */
 export const STATES = ["hover", "down", "focus", "selected"] as const;
@@ -290,7 +296,7 @@ export class Element {
 
   /**
    * Sets the property overrides for one state of this element (GMCP+ section 3.2.17). On a host that
-   * draws states (`abi.states.available`), the host applies them. Otherwise hover is emulated: the
+   * draws states (`abi.el.setState` is present), the host applies them. Otherwise hover is emulated: the
    * overrides are applied on hover and the previous values are restored on leave, through the same
    * setter as `el.<prop>`. `down`, `focus` and `selected` have no effect without host support.
    *
@@ -305,8 +311,8 @@ export class Element {
   state(name: string, props: Record<string, any>): this {
     if (!(STATES as readonly string[]).includes(name)) throw new CairnError("UNKNOWN_STATE", `unknown state: ${name}`);
     this._states[name] = { ...(this._states[name] || {}), ...props };
-    if (abi.states.available) {
-      this._sendStates();
+    if (abi.el.setState !== undefined) {
+      if (this._tree) this._sendStates();
     } else if (name === "hover") {
       if (!this._hoverWired) {
         this._hoverWired = true;
@@ -334,22 +340,15 @@ export class Element {
     }
   }
 
-  /** The window this node is in, found through its containers; null before it is in one. @internal */
-  _windowId(): string | null {
-    let p: any = this.parent;
-    while (p && !("windowId" in p)) p = p.parent;
-    return p && p.windowId ? String(p.windowId) : null;
-  }
-
   /**
-   * Sends the element's `states` map (the overrides of each state, by name) to a host that draws
-   * states. The host's element prop is `states`; a button's own `state` (up or down) is separate.
+   * Sends the element's `states` map (the overrides of each state, by name) to the host, by the
+   * element's name. Sent in a microtask, after the patches that create the node are flushed.
    * @internal
    */
   _sendStates(): void {
-    const win = this._windowId();
-    if (!this._tree || win === null) return;
-    abi.wm.op(win, "state", { node: this.id, states: { ...this._states } });
+    const id = this.id;
+    const states = { ...this._states };
+    queueMicrotask(() => abi.el.set(id, { states }));
   }
 
   /** Per-display adaptations: { tui: {...}, reader: {...}, narrow: {...}, gui: {...} }, chosen by the engine. */
@@ -416,9 +415,10 @@ export class Element {
   _node(): any {
     const on: Record<string, any> = {};
     for (const ev of eventsOf(this.widget)) on[ev] = { callback: dispatcher() };
+    for (const ev of LIFECYCLE_EVENTS) on[ev] = { callback: dispatcher() };
     for (const ev of Object.keys(this._on)) on[ev] = { ...(on[ev] || {}), ...this._on[ev] };
     // Emulated hover (no host states) needs the host's hover and leave events for this node.
-    if (!abi.states.available && this._states.hover) {
+    if (abi.el.setState === undefined && this._states.hover) {
       on.hover = { callback: dispatcher() };
       on.leave = { callback: dispatcher() };
     }
@@ -431,7 +431,7 @@ export class Element {
   _mount(tree: string): void {
     this._tree = tree;
     byNode.set(tree + "|" + this.id, this);
-    if (abi.states.available && Object.keys(this._states).length) this._sendStates();
+    if (abi.el.setState !== undefined && Object.keys(this._states).length) this._sendStates();
   }
 
   _unmount(): void {

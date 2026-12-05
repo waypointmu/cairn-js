@@ -11,7 +11,7 @@ export const version = "0.2.0";
  * The host ABI version this library needs (an integer). It changes when any entry of the ABI
  * changes shape; see docs/abi.md. The host's `abi.version` must equal it, or the library does not load.
  */
-export const abiVersion = 1;
+export const abiVersion = 17;
 
 /** The engine a host must be at least, as the library record states it (manifest.json). */
 export const requiresEngine = ">=0.1.0-beta9";

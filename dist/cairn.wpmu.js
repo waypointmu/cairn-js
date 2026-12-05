@@ -9,14 +9,8 @@ var host = globalThis.wpmu;
 var raw = host.ui._raw;
 var abi = {
   // version: the ABI version this file implements. The library checks it at load against the
-  // version it needs (src/index.ts, `abiVersion`). Bump it when any entry changes shape (docs/abi.md).
-  version: 1,
-  // states.available: true when the host draws element states (the `state` operation of
-  // wm.op). The host states it through `supports`; wpmu reports "full" for the name below once it
-  // implements the operation. When false, the library emulates hover and leave (see stubs.md).
-  states: {
-    available: typeof host.supports === "function" && host.supports("ui.element.state") === "full"
-  },
+  // version it needs (src/version.ts, `abiVersion`). Bump it when any entry changes shape (docs/abi.md).
+  version: 17,
   wm: {
     // op(windowId, op, arg?): window operations (title, surface, dock, float, tab, close, ...).
     op: (...a) => raw.wm.op(...a),
@@ -75,6 +69,17 @@ var abi = {
     // done(animationId, fn): call fn once the animation finishes or stops.
     done: (...a) => raw.anim.done(...a)
   },
+  // el: the host's element entries, by element name (the node's id), not by window id. setState
+  // exists only when the host draws element states; its absence is how the library knows to emulate
+  // hover (src/element.ts checks `abi.el.setState !== undefined`).
+  el: {
+    // bind(name, prop, source): bind a property of the element to data.
+    bind: (...a) => host.ui.el.bind(...a),
+    // set(name, props): set the element's props, including `states` (the overrides of each state).
+    set: (...a) => host.ui.el.set(...a),
+    // setState(name, state, on): mark a state of the element as holding or not.
+    ...typeof host.ui.el?.setState === "function" ? { setState: (...a) => host.ui.el.setState(...a) } : {}
+  },
   workspace: {
     // open(spec, onEvent): open a workspace; returns its tree id.
     open: (...a) => raw.workspace.open(...a),
@@ -91,6 +96,11 @@ var abi = {
     after: (...a) => host.timer.after(...a),
     every: (...a) => host.timer.every(...a),
     cancel: (...a) => host.timer.cancel(...a)
+  },
+  // gmcp.supportReport(pkg, items): report what cairn degraded (GMCP+ 3.3.11). pkg "" is the client
+  // as a whole. Without a host report, the call does nothing (the degrade keeps the end state).
+  gmcp: {
+    supportReport: typeof host.gmcp?.supportReport === "function" ? (...a) => host.gmcp.supportReport(...a) : () => void 0
   },
   // log(level, text): write to the host's log. level is "error", "warn" or "info".
   log: (level, text) => host.log[level](text),
@@ -138,7 +148,7 @@ var CairnUnsupported = class extends CairnError {
 
 // src/version.ts
 var version = "0.2.0";
-var abiVersion = 1;
+var abiVersion = 17;
 var requiresEngine = ">=0.1.0-beta9";
 if (abi.version !== abiVersion) {
   throw new CairnError("ABI_MISMATCH", `cairn ${version} needs host ABI ${abiVersion}; the host provides ${String(abi.version)}`, "abi_mismatch");
@@ -234,6 +244,15 @@ function cubicBezier(x1, y1, x2, y2) {
     }
     return by((lo + hi) / 2);
   };
+}
+
+// src/report.ts
+var sent = /* @__PURE__ */ new Set();
+function reportDegraded(kind, name, reason) {
+  const key = `${kind} ${name} ${reason}`;
+  if (sent.has(key)) return;
+  sent.add(key);
+  abi.gmcp.supportReport("", [{ kind, name, reason }]);
 }
 
 // src/anim.ts
@@ -340,6 +359,9 @@ function reducedMotion() {
   const info = abi.wm.info();
   return !!info && info.reducedMotion === true;
 }
+function degradedAnimation() {
+  reportDegraded("feature", "animation", "not_implemented");
+}
 function doneNow(kind) {
   const h = new AnimHandle(kind);
   h._finish();
@@ -360,7 +382,12 @@ function checkTween(to, opts) {
 }
 function tween(target, to, opts = {}) {
   const { ms, ease: ease2 } = checkTween(to, opts);
-  if (!abi.anim.available || reducedMotion()) {
+  if (!abi.anim.available) {
+    degradedAnimation();
+    target._tweenFallback(to);
+    return doneNow("tween");
+  }
+  if (reducedMotion()) {
     target._tweenFallback(to);
     return doneNow("tween");
   }
@@ -377,7 +404,11 @@ function tween(target, to, opts = {}) {
 function effect(target, name, opts = {}) {
   if (!EFFECTS.includes(name)) throw new CairnError("UNKNOWN_EFFECT", `unknown effect: ${name}`);
   checkMs(opts.ms ?? 0, "effect");
-  if (!abi.anim.available || reducedMotion()) return doneNow("effect");
+  if (!abi.anim.available) {
+    degradedAnimation();
+    return doneNow("effect");
+  }
+  if (reducedMotion()) return doneNow("effect");
   const h = new AnimHandle("effect");
   h._start = () => {
     h._hostId = abi.anim.effect(target.id, name, { period: opts.period ?? 1e3, ms: opts.ms ?? 0 });
@@ -522,6 +553,7 @@ var data = {
 };
 
 // src/element.ts
+var LIFECYCLE_EVENTS = ["change", "show", "hide"];
 var STATES = ["hover", "down", "focus", "selected"];
 function len(v) {
   if (v === void 0 || v === null) return void 0;
@@ -766,7 +798,7 @@ var Element = class {
   }
   /**
    * Sets the property overrides for one state of this element (GMCP+ section 3.2.17). On a host that
-   * draws states (`abi.states.available`), the host applies them. Otherwise hover is emulated: the
+   * draws states (`abi.el.setState` is present), the host applies them. Otherwise hover is emulated: the
    * overrides are applied on hover and the previous values are restored on leave, through the same
    * setter as `el.<prop>`. `down`, `focus` and `selected` have no effect without host support.
    *
@@ -781,8 +813,8 @@ var Element = class {
   state(name, props) {
     if (!STATES.includes(name)) throw new CairnError("UNKNOWN_STATE", `unknown state: ${name}`);
     this._states[name] = { ...this._states[name] || {}, ...props };
-    if (abi.states.available) {
-      this._sendStates();
+    if (abi.el.setState !== void 0) {
+      if (this._tree) this._sendStates();
     } else if (name === "hover") {
       if (!this._hoverWired) {
         this._hoverWired = true;
@@ -811,21 +843,15 @@ var Element = class {
       this._saved = {};
     }
   }
-  /** The window this node is in, found through its containers; null before it is in one. @internal */
-  _windowId() {
-    let p = this.parent;
-    while (p && !("windowId" in p)) p = p.parent;
-    return p && p.windowId ? String(p.windowId) : null;
-  }
   /**
-   * Sends the element's `states` map (the overrides of each state, by name) to a host that draws
-   * states. The host's element prop is `states`; a button's own `state` (up or down) is separate.
+   * Sends the element's `states` map (the overrides of each state, by name) to the host, by the
+   * element's name. Sent in a microtask, after the patches that create the node are flushed.
    * @internal
    */
   _sendStates() {
-    const win = this._windowId();
-    if (!this._tree || win === null) return;
-    abi.wm.op(win, "state", { node: this.id, states: { ...this._states } });
+    const id = this.id;
+    const states = { ...this._states };
+    queueMicrotask(() => abi.el.set(id, { states }));
   }
   /** Per-display adaptations: { tui: {...}, reader: {...}, narrow: {...}, gui: {...} }, chosen by the engine. */
   variants(v) {
@@ -886,8 +912,9 @@ var Element = class {
   _node() {
     const on = {};
     for (const ev of eventsOf(this.widget)) on[ev] = { callback: dispatcher() };
+    for (const ev of LIFECYCLE_EVENTS) on[ev] = { callback: dispatcher() };
     for (const ev of Object.keys(this._on)) on[ev] = { ...on[ev] || {}, ...this._on[ev] };
-    if (!abi.states.available && this._states.hover) {
+    if (abi.el.setState === void 0 && this._states.hover) {
       on.hover = { callback: dispatcher() };
       on.leave = { callback: dispatcher() };
     }
@@ -899,7 +926,7 @@ var Element = class {
   _mount(tree) {
     this._tree = tree;
     byNode.set(tree + "|" + this.id, this);
-    if (abi.states.available && Object.keys(this._states).length) this._sendStates();
+    if (abi.el.setState !== void 0 && Object.keys(this._states).length) this._sendStates();
   }
   _unmount() {
     if (this._tree) byNode.delete(this._tree + "|" + this.id);
@@ -1726,6 +1753,7 @@ var JoystickElement = class extends Element {
     super("label", "label", {});
     __publicField(this, "_x", 0);
     __publicField(this, "_y", 0);
+    reportDegraded("widget", "joystick", "unsupported_widget");
     if (p.label) this._set("tip", String(p.label));
     this._draw();
   }
@@ -1764,6 +1792,7 @@ var LightsElement = class extends Element {
   constructor(p = {}) {
     super("label", "label", {});
     __publicField(this, "_lights", /* @__PURE__ */ new Map());
+    reportDegraded("widget", "lights", "unsupported_widget");
     for (const n of p.names || []) this._lights.set(n, false);
     this._draw();
   }
@@ -1797,6 +1826,7 @@ function Lights(p = {}) {
 }
 function Viewscreen(p = {}) {
   const { contacts, ...rest } = p;
+  reportDegraded("widget", "viewscreen", "unsupported_widget");
   return Table({ items: contacts || [], columns: ["id", "name", "bearing", "range"], ...rest });
 }
 

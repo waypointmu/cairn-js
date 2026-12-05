@@ -20,12 +20,12 @@ spec's table cites sections `6.x` (feature sets), those are read as the `3.2.x` 
 
 ## Summary
 
-Rules checked: **88**. Conform: **54**. Degrade as specified: **6**. Divergent: **4**. Not applicable to cairn: **24**.
+Rules checked: **88**. Conform: **56**. Degrade as specified: **6**. Divergent: **2**. Not applicable to cairn: **24**.
 
 | Section | Rules | Conform | Degrade | Divergent | Not applicable |
 |---|---|---|---|---|---|
 | 3.2.4 The core widget vocabulary | 19 | 14 | 3 | 0 | 2 |
-| 3.2.10 The standard library (cairn) | 12 | 8 | 0 | 2 | 2 |
+| 3.2.10 The standard library (cairn) | 12 | 10 | 0 | 0 | 2 |
 | 3.2.11 Feature sets | 4 | 4 | 0 | 0 | 0 |
 | 3.2.13 The text comes first (where it touches cairn) | 9 | 1 | 0 | 0 | 8 |
 | 3.2.17 Animation | 35 | 27 | 2 | 2 | 4 |
@@ -66,10 +66,10 @@ Rules checked: **88**. Conform: **54**. Degrade as specified: **6**. Divergent: 
 | 10.5 | Every name in cairn's interface exists in every implementation | conforms | Fixed: `anim.stop`, `anim.pause` and `anim.resume` were missing; they are in `src/anim.ts` (`stop`, `pause`, `resume`) and the `anim` namespace. Test: "every cairn.anim name exists". |
 | 10.6 | A raising stub raises `UNSUPPORTED` with `code`, `name` and `feature` | conforms | `CairnUnsupported` (`src/errors.ts`). Fixed: `name` is the cairn name (it was `cairnName` only). No raising stub is used. Test: the `CairnUnsupported` assertions. |
 | 10.7 | A degrading stub does nothing, returns a no-op handle, and shows the end state at once | conforms | `doneNow` and the `_tweenFallback` path in `src/anim.ts`; `Element.effect` on a host without animation. Test: "degrades to the end state when the host has no animation". |
-| 10.8 | A degrading stub is reported under 3.3.11 with reason `not_implemented` | divergent | The ABI has no report entry, and cairn does not send `GNext.Support.Report` (L1). |
+| 10.8 | A degrading stub is reported under 3.3.11 with reason `not_implemented` | conforms | Library side: a degraded stub reports itself through `gmcp.supportReport` (`src/report.ts`), with reason `not_implemented` for the animation fallback. The host forwards it to the client. Test: "a degraded item is reported once, with pkg \"\" for the client". |
 | 10.9 | A port with a raising stub in a set does not claim the set | conforms | No raising stub; `features` is empty. |
 | 10.10 | A client that does not claim a set meets 3.2.5 (fallbacks) | conforms | See 4.12, 4.14, 4.15 and 4.16. |
-| 10.11 | A client reports every widget it cannot draw (3.3.11) | divergent | Same as 10.8 (L1). Cairn only knows what it degrades, and has no channel to say so. |
+| 10.11 | A client reports every widget it cannot draw (3.3.11) | conforms | Library side: the widgets cairn draws as a fallback (`Joystick`, `Lights`, `Viewscreen`) are reported with reason `unsupported_widget`, once per library load. Test: the same report test as 10.8. |
 | 10.12 | A package declares cairn and the client resolves it (3.3.10) | not applicable | A package and host rule. |
 
 ## 3.2.11 Feature sets
@@ -101,7 +101,7 @@ Rules checked: **88**. Conform: **54**. Degrade as specified: **6**. Divergent: 
 |---|---|---|---|
 | 17.1 | Effects: the six (`sweep`, `pulse`, `blink`, `scan`, `shimmer`, `flicker`) | conforms | `EFFECTS` and `effect` (`src/anim.ts`). Another name raises `UNKNOWN_EFFECT`. Test: "effect", "wobble" refused. |
 | 17.2 | Transitions: a change of properties over time | conforms | `tween` (`src/anim.ts`). `to` sets the target; the start is the current value, as the host applies it. |
-| 17.3 | States (`<state>`: `hover`, `down`, `focus`, `selected`) | degrades | `el.state(name, props)` for hover, down, focus and selected (`Element.state`, `src/element.ts`). A host that draws states (`abi.states.available`) gets them through `abi.wm.op(window, "state", {node, states}, where `states` is the map of each state's overrides)`. Without host support, hover is emulated: the overrides are applied on the `hover` event and the previous values restored on `leave`, through the element's own setter. Down, focus and selected have no effect without host support. Tests: "hover applies the hover overrides", "focus has no effect without host support", "leave restores", "a child's hover does not apply its container's hover state", "a host with states gets the state through wm.op". |
+| 17.3 | States (`<state>`: `hover`, `down`, `focus`, `selected`) | degrades | `el.state(name, props)` for hover, down, focus and selected (`Element.state`, `src/element.ts`). A host that draws states (`abi.el.setState` is present) gets the `states` map through `abi.el.set(name, {states})`, by element name. Without host support, hover is emulated: the overrides are applied on the `hover` event and the previous values restored on `leave`, through the element's own setter. Down, focus and selected have no effect without host support. Tests: "hover applies the hover overrides", "focus has no effect without host support", "leave restores", "a child's hover does not apply its container's hover state", "a host with states gets the states map through el.set". |
 | 17.4 | Triggers: `on` = `show`, `hide`, `change`, `event:<type>`, `expand`, `shrink`; `for` on an `<animate>` | divergent | The library subscribes to `change`, `show` and `hide` when the host lists them for a widget (the catalogue, `eventsOf`), and delivers them to listeners. Test: "the host's show, hide and change reach the element". Left: layout `on` triggers run in the host, which has not yet run them (host work). |
 | 17.5 | Hook `on-finish` calls the function with the transition, as the same event as the handle's `onDone` | conforms | `AnimHandle.onDone` (`src/anim.ts`) fires on finish and on stop, the same event. The layout hook itself is the host's. |
 | 17.6 | Hook `on-change` calls a function with `{from, to}` when a bound value changes | divergent | Library side: a `change` event reaches a listener when the host sends it (see 17.4). Left: `on-change` on a layout node is a host declaration, and the host does not yet send the change for a bound value. |
@@ -133,7 +133,7 @@ Rules checked: **88**. Conform: **54**. Degrade as specified: **6**. Divergent: 
 | 17.32 | Rule 5: at most 64 transitions and states per layout | not applicable | Layout declarations, read by the host. |
 | 17.33 | Rule 6: `after` and `sequence` express the same order; a stopped or finished handle releases the next | conforms | `sequence` and `AnimHandle.stop` (`_finish` releases the listeners). Test: "stopping the first handle starts the second". |
 | 17.34 | A package cannot add an effect, an easing or a property | conforms | Closed vocabularies: `UNKNOWN_EFFECT`, `UNKNOWN_EASING`, `UNSUPPORTED_PROPERTY`. |
-| 17.35 | A client without `animation` shows the end state at once and reports each declaration (3.3.11) | degrades | The end state is shown at once (`doneNow`, `_tweenFallback`). The report of the degraded declarations is divergent (L1). |
+| 17.35 | A client without `animation` shows the end state at once and reports each declaration (3.3.11) | degrades | The end state is shown at once (`doneNow`, `_tweenFallback`), and the degraded declaration is reported as kind `feature`, name `animation`, reason `not_implemented` (`src/anim.ts`). Test: the same report test as 10.8. |
 
 ## 3.2.18 Routes, regions and reads (where they touch cairn)
 
@@ -153,9 +153,9 @@ Rules checked: **88**. Conform: **54**. Degrade as specified: **6**. Divergent: 
 
 Each one needs host (Go) work or a spec decision. Where the library side is done, the entry says what the host still does.
 
-- **L1. Reporting (3.3.11).** Not changed in this pass. The ABI has no entry to send `GNext.Support.Report`, so degrading stubs (10.8, 17.35) and unsupported widgets (10.11) cannot be reported. Host work (`GNext.Support.Report`).
+- **L1. Reporting (3.3.11). Done on the library side.** Degraded widgets and the animation fallback are reported through `abi.gmcp.supportReport` (10.8, 10.11, 17.35). The host forwards the report as `GNext.Support.Report`.
 - **L2. Versions. Done on the library side.** `cairn.version` `0.2.0`, `cairn.abi` 1, and the load-time `ABI_MISMATCH` check (10.1, 10.4). The engine requirement is in `manifest.json`; the host checks it at load. The rule is in docs/abi.md.
-- **L3. States. Done on the library side.** `el.state` exists. Down, focus and selected have no effect until the host applies them (17.3). Hover is emulated; the host draws states when `abi.states.available` is true.
+- **L3. States. Done on the library side.** `el.state` exists. Down, focus and selected have no effect until the host applies them (17.3). Hover is emulated; the host draws states when `abi.el.setState` is present.
 - **L4. Triggers and change hooks. Library side done.** The library subscribes to `change`, `show` and `hide` when the host lists them (17.4, 17.6). Host work: the layout `on` triggers and `on-change` run in the host.
 - **L5. Reduced motion. Library side done.** `cairn.reducedMotion()` reads the host's info; when true, tweens and effects complete at once (17.27). Host work: the info field `reducedMotion`.
 - **L6. The textport cannot be hidden. Library side done.** `TEXTPORT_ALWAYS_VISIBLE` is thrown (13.9). The host also ignores the attempt. A spec decision on the code name is still open.

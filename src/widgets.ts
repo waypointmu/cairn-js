@@ -5,6 +5,7 @@ import { UIEvent, dispatchEvent, hooks } from "./core";
 import { Computed, Verb } from "./data";
 import { Container, Element, accessors } from "./element";
 import { CairnError } from "./errors";
+import { reportDegraded } from "./report";
 
 // ---------------------------------------------------------------------------------------------
 // Widgets.
@@ -519,6 +520,7 @@ export class JoystickElement extends Element {
    */
   constructor(p: Record<string, any> = {}) {
     super("label", "label", {});
+    reportDegraded("widget", "joystick", "unsupported_widget");
     if (p.label) this._set("tip", String(p.label));
     this._draw();
   }
@@ -576,6 +578,7 @@ export class LightsElement extends Element {
    */
   constructor(p: Record<string, any> = {}) {
     super("label", "label", {});
+    reportDegraded("widget", "lights", "unsupported_widget");
     for (const n of (p.names as string[]) || []) this._lights.set(n, false);
     this._draw();
   }
@@ -628,5 +631,6 @@ export function Lights(p: Record<string, any> = {}): LightsElement {
  */
 export function Viewscreen(p: Record<string, any> = {}): Element {
   const { contacts, ...rest } = p;
+  reportDegraded("widget", "viewscreen", "unsupported_widget");
   return Table({ items: contacts || [], columns: ["id", "name", "bearing", "range"], ...rest });
 }

@@ -11,6 +11,7 @@ Generated from the JSDoc in `src/` by `tools/apidoc.py`.
 - [errors](errors.md): 2 exported names
 - [from](from.md): 2 exported names
 - [index](index.md): 1 exported names
+- [report](report.md): 1 exported names
 - [screen](screen.md): 1 exported names
 - [theme](theme.md): 3 exported names
 - [version](version.md): 3 exported names

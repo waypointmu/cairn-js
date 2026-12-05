@@ -22,12 +22,19 @@ Two kinds of stub:
 | `Slider` | a row of buttons and a label, so it always draws | widgets |
 | `Bar`, `Toggle`, `Log`, `Textport`, `Graph`, `Radar` | host widgets: gauge, button with its toggle flag, console, console (id `textport`), graph, radar | widgets |
 | `anim.*`, `element.animate`, `element.effect` on a host without animation | the end state at once; a done handle | animation |
-| `el.state("hover", …)` on a host without element states | the overrides on the hover event, restored on leave (emulated from the host's hover and leave events) | animation (states) |
+| `el.state("hover", …)` on a host without element states (`abi.el.setState` absent) | the overrides on the hover event, restored on leave (emulated from the host's hover and leave events) | animation (states) |
 | `el.state("down" \| "focus" \| "selected", …)` on a host without element states | no effect; the overrides are kept for a host that draws them | animation (states) |
 | `cairn.reducedMotion()` on a host that does not report it | false | animation |
 
 A degraded animation returns a handle that is already done, and `onDone` calls at once. The
 host has no animation yet (`abi.anim.available` is false on wpmu), so every animation degrades there.
+
+## Reports
+
+Each degraded widget (`Joystick`, `Lights`, `Viewscreen`) and each animation with no host animation is
+reported to the client once per library load, through `abi.gmcp.supportReport` (`kind` `widget` or
+`feature`, reason `unsupported_widget` or `not_implemented`, pkg `""`). A host with no report entry
+makes the call a no-op.
 
 ## Refusals (not stubs)
 

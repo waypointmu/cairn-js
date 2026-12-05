@@ -186,7 +186,7 @@ off(
 ### `Element.state`
 
 Sets the property overrides for one state of this element (GMCP+ section 3.2.17). On a host that
-draws states (`abi.states.available`), the host applies them. Otherwise hover is emulated: the
+draws states (`abi.el.setState` is present), the host applies them. Otherwise hover is emulated: the
 overrides are applied on hover and the previous values are restored on leave, through the same
 setter as `el.<prop>`. `down`, `focus` and `selected` have no effect without host support.
 
