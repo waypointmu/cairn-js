@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// cairn: the object-oriented WaypointMU UI API (waypointmu docs/design/13-ui-api.md).
+//
+// A WindowManager per world holds Screens, which hold Windows, which hold Elements. The classes
+// here are thin handles: window placement, z-order, focus, theme resolution, bindings and layout
+// all live in Go (waypointmu/ui and ui/wm) behind the internal wpmu.ui._raw primitives, so every
+// language and every display shares one state. Setting a property queues a patch; every handler
+// (and every turn of the event loop) flushes its patches as one atomic update per tree. No
+// JavaScript runs per frame: bound values are evaluated natively when data changes.
+//
+// This file is a script library (ruling R6): it is loaded from disk by lang/js, never compiled
+// into a binary.
+import { abi } from "./host";
+
+declare function queueMicrotask(fn: () => void): void;
+
+export { Frame, Grid, Split, Stack, Tabs } from "./containers";
+export { Off, UIEvent, flush } from "./core";
+export { Computed, Verb, computed, data, verb } from "./data";
+export { Child, Container, Element, Length, Size } from "./element";
+export { from } from "./from";
+export { Screen } from "./screen";
+export { Theme, ThemeSpec, themes } from "./theme";
+export { Band, Button, Console, ConsoleElement, Editor, Elbow, Gauge, Image, Input, Label, List, Map_, Menubar, Radar, Scene, Statusbar, Table, Tree } from "./widgets";
+export { Surface, Window, WindowOptions } from "./window";
+export { WindowManager, wm } from "./wm";
+export { Workspace, WorkspaceSpec, workspace } from "./workspace";
+
+import { Frame, Grid, Split, Stack, Tabs } from "./containers";
+import { flush } from "./core";
+import { computed, data, verb } from "./data";
+import { Container, Element } from "./element";
+import { from } from "./from";
+import { Screen } from "./screen";
+import { Theme, themes } from "./theme";
+import { Band, Button, Console, Editor, Elbow, Gauge, Image, Input, Label, List, Map_, Menubar, Radar, Scene, Statusbar, Table, Tree } from "./widgets";
+import { Window } from "./window";
+import { WindowManager, wm } from "./wm";
+import { workspace } from "./workspace";
+
+// ---------------------------------------------------------------------------------------------
+
+const api = {
+  wm,
+  Stack,
+  Grid,
+  Split,
+  Tabs,
+  Frame,
+  Console,
+  Label,
+  Gauge,
+  Button,
+  Input,
+  List,
+  Tree,
+  Table,
+  Map: Map_,
+  Radar,
+  Image,
+  Scene,
+  Editor,
+  Menubar,
+  Statusbar,
+  Elbow,
+  Band,
+  computed,
+  verb,
+  data,
+  themes,
+  workspace,
+  from,
+  flush,
+  Element,
+  Container,
+  Window,
+  Screen,
+  Theme,
+  WindowManager,
+};
+abi.install(api);

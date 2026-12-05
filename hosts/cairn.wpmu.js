@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// cairn.wpmu.js: the cairn host ABI for WaypointMU (the WaypointMU Client and wpmu).
+//
+// This is the only file in cairn that touches the host. The library in src/ calls the object
+// `abi` and never the host directly. A port to another host replaces this file, keeps the
+// same object shape, and changes the import in src/host.ts. See docs/abi.md for the contract.
+
+const host = globalThis.wpmu;
+const raw = host.ui._raw;
+
+// Every entry forwards its arguments unchanged (rest parameters), so the host sees exactly
+// the calls the library made before this layer existed.
+export const abi = {
+  wm: {
+    // op(windowId, op, arg?): window operations (title, surface, dock, float, tab, close, ...).
+    op: (...a) => raw.wm.op(...a),
+    // info(): the window manager's state: windows, screens, current, console, heads.
+    info: (...a) => raw.wm.info(...a),
+    // window(spec, node): create a window; returns its info.
+    window: (...a) => raw.wm.window(...a),
+    // focus(windowId, head): give a window the focus on a head.
+    focus: (...a) => raw.wm.focus(...a),
+    // frame(screen, node): set the screen's frame node.
+    frame: (...a) => raw.wm.frame(...a),
+    // tile(screen, direction, windowIds): arrange windows on a screen.
+    tile: (...a) => raw.wm.tile(...a),
+    // show(screen, head): show a screen on a head.
+    show: (...a) => raw.wm.show(...a),
+    // screen(name): create or select a screen.
+    screen: (...a) => raw.wm.screen(...a),
+    // patch(tree, patches): apply one atomic batch of patches to a tree.
+    patch: (...a) => raw.wm.patch(...a),
+    // on(handler): subscribe to window-manager events.
+    on: (...a) => raw.wm.on(...a),
+    data: {
+      // get(path): read package data.
+      get: (...a) => raw.wm.data.get(...a),
+      // set(path, value): write package data.
+      set: (...a) => raw.wm.data.set(...a),
+    },
+    theme: {
+      // get(name?): a theme by name, or the current one.
+      get: (...a) => raw.wm.theme.get(...a),
+      // set(name): make a theme current.
+      set: (...a) => raw.wm.theme.set(...a),
+      // register(spec): add a theme.
+      register: (...a) => raw.wm.theme.register(...a),
+      // extend(base, name, overrides): a new theme from a base.
+      extend: (...a) => raw.wm.theme.extend(...a),
+      // state(name): switch the current theme's named state.
+      state: (...a) => raw.wm.theme.state(...a),
+    },
+  },
+  workspace: {
+    // open(spec, onEvent): open a workspace; returns its tree id.
+    open: (...a) => raw.workspace.open(...a),
+    // call(tree, operation, ...args): an operation on an open workspace.
+    call: (...a) => raw.workspace.call(...a),
+  },
+  // catalogue(): the event catalogue (widget name to its event names).
+  catalogue: (...a) => raw.catalogue(...a),
+  // callback(fn): register a callback with the host; returns an id.
+  callback: (...a) => raw.callback(...a),
+  // log(level, text): write to the host's log. level is "error", "warn" or "info".
+  log: (level, text) => host.log[level](text),
+  // install(api): publish the library's public API on the host global (wpmu.ui).
+  install: (api) => Object.assign(host.ui, api),
+};

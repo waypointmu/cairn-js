@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// containers: Stack, Grid, Split, Tabs and Frame: containers that lay out their children.
+
+import { UIEvent } from "./core";
+import { Child, Container } from "./element";
+import { wm } from "./wm";
+
+// ---------------------------------------------------------------------------------------------
+// Containers.
+
+export function Stack(props: Record<string, any> = {}, ...c: Child[]): Container {
+  const { dir, ...rest } = props;
+  const s = new Container("stack", "stack", rest);
+  s._apply("layout", {});
+  (s as any)._layout.dir = dir === "row" ? "row" : "col";
+  return s.add(...c);
+}
+
+export function Grid(props: Record<string, any> = {}, ...c: Child[]): Container {
+  const { cols, ...rest } = props;
+  const g = new Container("grid", "grid", rest);
+  const n = typeof cols === "number" ? cols : String(cols || "").trim().split(/\s+/).filter(Boolean).length || 2;
+  (g as any)._layout.dir = "grid";
+  (g as any)._layout.cols = n;
+  return g.add(...c);
+}
+
+export function Split(props: Record<string, any>, a: Child, b: Child): Container {
+  const s = new Container("split", "split", { ...props, dir: props.dir === "column" ? "col" : props.dir || "row" });
+  return s.add(a, b);
+}
+
+export function Tabs(props: Record<string, any> = {}, ...pages: Child[]): Container {
+  return new Container("tabs", "tabs", props).add(...pages);
+}
+
+/** Themed chrome around a screen: LCARS elbows, bands and nav pills, or a plain border.
+ * Strings in top/bottom are templates: {name} reads the frame's vars (bind("vars", ...)). */
+export function Frame(props: Record<string, any> = {}, ...c: Child[]): Container {
+  const f = new Container("frame", "frame", props);
+  f.on("select", (e: UIEvent) => {
+    if (typeof e.value === "string") wm.show(e.value);
+  });
+  return f.add(...c);
+}

@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// core: Shared state: the batching queue, the event registry and the dispatch of UI events. Every other module imports from here.
+
+import { Element } from "./element";
+import { Window } from "./window";
+
+import { abi } from "./host";
+
+// ---------------------------------------------------------------------------------------------
+// Batching: one atomic patch per tree per turn.
+
+export const pending = new Map<string, any[]>();
+export let scheduled = false;
+
+export function queue(tree: string, ...ps: any[]): void {
+  let l = pending.get(tree);
+  if (!l) {
+    l = [];
+    pending.set(tree, l);
+  }
+  l.push(...ps);
+  if (!scheduled) {
+    scheduled = true;
+    queueMicrotask(flush);
+  }
+}
+
+/** Sends every queued patch now, one batch per tree. */
+export function flush(): void {
+  scheduled = false;
+  if (pending.size === 0) return;
+  const all = [...pending];
+  pending.clear();
+  for (const [tree, ps] of all) {
+    try {
+      abi.wm.patch(tree, ps);
+    } catch (e) {
+      abi.log("error", "cairn: " + String(e));
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Data, computed values and verbs.
+
+/** A computed value: an expression evaluated natively (never JavaScript). */
+export class Computed {
+  constructor(readonly expr: string, readonly vars: Record<string, string> = {}) {}
+}
+
+/** computed("hp / maxhp * 100", { hp: "gmcp:Char.Vitals.hp", maxhp: "gmcp:Char.Vitals.maxhp" }). Names
+ * without a source resolve to the element's own props and the vars of its frame or ancestors. */
+export function computed(expr: string, vars?: Record<string, string>): Computed {
+  return new Computed(expr, vars || {});
+}
+
+/** A verb: a command sent as player input when pressed. {name} reads args at the moment of the press. */
+export class Verb {
+  constructor(readonly template: string, readonly args: Record<string, unknown> = {}) {}
+}
+
+export function verb(template: string, args?: Record<string, unknown>): Verb {
+  return new Verb(template, args || {});
+}
+
+/** Package data, bound with "data:" sources. */
+export const data = {
+  set(path: string, v: unknown): void {
+    flush();
+    abi.wm.data.set(path, v);
+  },
+  get(path: string): unknown {
+    return abi.wm.data.get(path);
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
+// Events.
+
+export interface UIEvent {
+  type: string;
+  target: Element | Window | null;
+  value: unknown;
+  contact?: unknown;
+  item?: unknown;
+  command?: string;
+  head?: string;
+  stopPropagation(): void;
+}
+
+export type Handler = (e: any) => void;
+export type Off = () => void;
+
+export const uiToApi: Record<string, string> = { click: "press", pick: "pick", select: "select", change: "change", submit: "submit", toggle: "toggle", resize: "resize", key: "key", link: "link" };
+export const apiToUi: Record<string, string> = { press: "click" };
+
+export let dispatcherId: string | null = null;
+export function dispatcher(): string {
+  if (dispatcherId === null) dispatcherId = abi.callback(onUIEvent);
+  return dispatcherId as string;
+}
+
+export let catalogue: Record<string, string[]> | null = null;
+export function eventsOf(widget: string): string[] {
+  if (catalogue === null) catalogue = abi.catalogue() as Record<string, string[]>;
+  return catalogue[widget] || [];
+}
+
+export const byNode = new Map<string, Element>(); // "tree|node" -> element
+export const registry = new Map<string, Element>(); // user and generated ids -> element (this package only)
+
+export function onUIEvent(e: { tree: string; node: string; name: string; value: unknown }): void {
+  const el = byNode.get(e.tree + "|" + e.node) || null;
+  let stopped = false;
+  const evt: UIEvent = {
+    type: uiToApi[e.name] || e.name,
+    target: el,
+    value: e.value,
+    stopPropagation() {
+      stopped = true;
+    },
+  };
+  if (evt.type === "pick") evt.contact = e.value;
+  if (evt.type === "select") evt.item = e.value;
+  let cur: Element | null = el;
+  while (cur && !stopped) {
+    cur._emit(evt);
+    cur = cur.parent;
+  }
+  if (!stopped) hooks.wm._emit(evt);
+}
+
+
+/** Filled in by the modules that own these: label by widgets, wm by wm. */
+export const hooks: { label: any; wm: any } = { label: null, wm: null };
