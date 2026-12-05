@@ -6,6 +6,10 @@ Source: `src/from.ts`.
 
 *const*
 
+
+
+*Internal: not part of the public API.*
+
 ```ts
 export const factories: Record<string, (p: any, ...c: Child[]) => Element> = {
 ```
@@ -15,6 +19,7 @@ export const factories: Record<string, (p: any, ...c: Child[]) => Element> = {
 *function*
 
 Builds objects from a plain object tree ({ window: {...}, children: [...] }) and returns the root.
+
 
 ```ts
 export function from(spec: any): Element | Window {

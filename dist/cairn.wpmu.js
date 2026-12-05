@@ -48,6 +48,21 @@ var abi = {
       state: (...a) => raw.wm.theme.state(...a)
     }
   },
+  // anim: the host's animation. wpmu has none yet: available is false, and cairn degrades.
+  anim: {
+    available: typeof raw.anim === "object" && raw.anim !== null,
+    // tween(targetId, to, opts): start a tween; returns the host's animation id.
+    tween: (...a) => raw.anim.tween(...a),
+    // effect(targetId, name, opts): start a standard effect; returns the host's id.
+    effect: (...a) => raw.anim.effect(...a),
+    // stop(animationId, opts): stop an animation.
+    stop: (...a) => raw.anim.stop(...a),
+    // pause(animationId) and resume(animationId).
+    pause: (...a) => raw.anim.pause(...a),
+    resume: (...a) => raw.anim.resume(...a),
+    // done(animationId, fn): call fn once the animation finishes or stops.
+    done: (...a) => raw.anim.done(...a)
+  },
   workspace: {
     // open(spec, onEvent): open a workspace; returns its tree id.
     open: (...a) => raw.workspace.open(...a),
@@ -63,6 +78,242 @@ var abi = {
   // install(api): publish the library's public API on the host global (wpmu.ui).
   install: (api2) => Object.assign(host.ui, api2)
 };
+
+// src/errors.ts
+var CairnError = class extends Error {
+  /**
+   * @param code A stable code.
+   * @param message A message for people.
+   */
+  constructor(code, message) {
+    super(message);
+    /** A stable machine-readable code, such as `"UNKNOWN_EASING"` or `"UNSUPPORTED"`. */
+    __publicField(this, "code");
+    this.name = "CairnError";
+    this.code = code;
+  }
+};
+var CairnUnsupported = class extends CairnError {
+  /**
+   * @param cairnName The cairn name.
+   * @param feature The feature set.
+   */
+  constructor(cairnName, feature) {
+    super("UNSUPPORTED", `${cairnName} is not supported on this host (feature ${feature})`);
+    /** The cairn name that is not supported, such as `"anim.progress"`. */
+    __publicField(this, "cairnName");
+    /** The feature set the name belongs to, such as `"animation"` (section 3.2.11). */
+    __publicField(this, "feature");
+    this.name = "CairnUnsupported";
+    this.cairnName = cairnName;
+    this.feature = feature;
+  }
+};
+
+// src/ease.ts
+var C1 = 1.70158;
+var C2 = C1 * 1.525;
+var C3 = C1 + 1;
+var C4 = 2 * Math.PI / 3;
+var C5 = 2 * Math.PI / 4.5;
+var outBounce = (t) => {
+  const n = 7.5625;
+  const d = 2.75;
+  if (t < 1 / d) return n * t * t;
+  if (t < 2 / d) return n * (t -= 1.5 / d) * t + 0.75;
+  if (t < 2.5 / d) return n * (t -= 2.25 / d) * t + 0.9375;
+  return n * (t -= 2.625 / d) * t + 0.984375;
+};
+var IN = {
+  Quad: (t) => t * t,
+  Cubic: (t) => t * t * t,
+  Quart: (t) => t ** 4,
+  Quint: (t) => t ** 5,
+  Sine: (t) => 1 - Math.cos(t * Math.PI / 2),
+  Expo: (t) => t === 0 ? 0 : 2 ** (10 * t - 10),
+  Circ: (t) => 1 - Math.sqrt(1 - t * t),
+  Back: (t) => C3 * t * t * t - C1 * t * t,
+  Elastic: (t) => t === 0 || t === 1 ? t : -(2 ** (10 * t - 10)) * Math.sin((t * 10 - 10.75) * C4),
+  Bounce: (t) => 1 - outBounce(1 - t)
+};
+var OUT = {
+  Quad: (t) => 1 - (1 - t) * (1 - t),
+  Cubic: (t) => 1 - (1 - t) ** 3,
+  Quart: (t) => 1 - (1 - t) ** 4,
+  Quint: (t) => 1 - (1 - t) ** 5,
+  Sine: (t) => Math.sin(t * Math.PI / 2),
+  Expo: (t) => t === 1 ? 1 : 1 - 2 ** (-10 * t),
+  Circ: (t) => Math.sqrt(1 - (t - 1) * (t - 1)),
+  Back: (t) => 1 + C3 * (t - 1) ** 3 + C1 * (t - 1) * (t - 1),
+  Elastic: (t) => t === 0 || t === 1 ? t : 2 ** (-10 * t) * Math.sin((t * 10 - 0.75) * C4) + 1,
+  Bounce: outBounce
+};
+var INOUT = {
+  Quad: (t) => t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2,
+  Cubic: (t) => t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2,
+  Quart: (t) => t < 0.5 ? 8 * t ** 4 : 1 - (-2 * t + 2) ** 4 / 2,
+  Quint: (t) => t < 0.5 ? 16 * t ** 5 : 1 - (-2 * t + 2) ** 5 / 2,
+  Sine: (t) => -(Math.cos(Math.PI * t) - 1) / 2,
+  Expo: (t) => t === 0 ? 0 : t === 1 ? 1 : t < 0.5 ? 2 ** (20 * t - 10) / 2 : (2 - 2 ** (-20 * t + 10)) / 2,
+  Circ: (t) => t < 0.5 ? (1 - Math.sqrt(1 - (2 * t) ** 2)) / 2 : (Math.sqrt(1 - (-2 * t + 2) ** 2) + 1) / 2,
+  Back: (t) => t < 0.5 ? (2 * t) ** 2 * ((C2 + 1) * 2 * t - C2) / 2 : ((2 * t - 2) ** 2 * ((C2 + 1) * (t * 2 - 2) + C2) + 2) / 2,
+  Elastic: (t) => t === 0 || t === 1 ? t : t < 0.5 ? -(2 ** (20 * t - 10) * Math.sin((20 * t - 11.125) * C5)) / 2 : 2 ** (-20 * t + 10) * Math.sin((20 * t - 11.125) * C5) / 2 + 1,
+  Bounce: (t) => t < 0.5 ? (1 - outBounce(1 - 2 * t)) / 2 : (1 + outBounce(2 * t - 1)) / 2
+};
+var EASINGS = { linear: (t) => t, smooth: (t) => t * t * (3 - 2 * t) };
+for (const family of Object.keys(IN)) {
+  EASINGS["in" + family] = IN[family];
+  EASINGS["out" + family] = OUT[family];
+  EASINGS["inOut" + family] = INOUT[family];
+}
+var DEFAULT_EASE = "outCubic";
+function easeFn(name) {
+  if (!name) return EASINGS[DEFAULT_EASE];
+  if (Object.prototype.hasOwnProperty.call(EASINGS, name)) return EASINGS[name];
+  const steps = /^steps\((\d+)\)$/.exec(name);
+  if (steps) {
+    const n = Number(steps[1]);
+    if (n < 1 || n > 100) throw new CairnError("UNKNOWN_EASING", `steps(n) needs n from 1 to 100: ${name}`);
+    return (t) => Math.min(1, Math.floor(t * n) / n);
+  }
+  const bez = /^cubic\(([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+)\)$/.exec(name);
+  if (bez) {
+    const [x1, y1, x2, y2] = bez.slice(1).map(Number);
+    if (x1 < 0 || x1 > 1 || x2 < 0 || x2 > 1) throw new CairnError("UNKNOWN_EASING", `cubic() x values must be 0..1: ${name}`);
+    return cubicBezier(x1, y1, x2, y2);
+  }
+  throw new CairnError("UNKNOWN_EASING", `unknown easing: ${name}`);
+}
+function cubicBezier(x1, y1, x2, y2) {
+  const bx = (s) => 3 * (1 - s) * (1 - s) * s * x1 + 3 * (1 - s) * s * s * x2 + s * s * s;
+  const by = (s) => 3 * (1 - s) * (1 - s) * s * y1 + 3 * (1 - s) * s * s * y2 + s * s * s;
+  return (t) => {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 40; i++) {
+      const mid = (lo + hi) / 2;
+      if (bx(mid) < t) lo = mid;
+      else hi = mid;
+    }
+    return by((lo + hi) / 2);
+  };
+}
+
+// src/anim.ts
+var EFFECTS = ["sweep", "pulse", "blink", "scan", "shimmer", "flicker"];
+var AnimHandle = class {
+  /**
+   * @param kind The kind of animation.
+   */
+  constructor(kind) {
+    /** True once the animation has finished or been stopped. */
+    __publicField(this, "done", false);
+    /** The kind of animation: `"tween"`, `"effect"`, `"sequence"` or `"parallel"`. */
+    __publicField(this, "kind");
+    /** @internal */
+    __publicField(this, "_hostId", null);
+    __publicField(this, "_listeners", []);
+    this.kind = kind;
+  }
+  /**
+   * Calls `fn` once the animation finishes or stops. If it already has, `fn` is called now.
+   *
+   * @param fn The listener.
+   * @returns This handle, for chaining.
+   */
+  onDone(fn) {
+    if (this.done) fn(this);
+    else this._listeners.push(fn);
+    return this;
+  }
+  /**
+   * Stops the animation. With `finish`, it jumps to its end state first.
+   *
+   * @param opts `finish: true` to jump to the end state.
+   */
+  stop(opts = {}) {
+    if (this.done) return;
+    if (this._hostId !== null && abi.anim.available) abi.anim.stop(this._hostId, opts);
+    this._finish();
+  }
+  /**
+   * Pauses a running animation. A host that cannot pause degrades to a no-op.
+   */
+  pause() {
+    if (!this.done && this._hostId !== null && abi.anim.available) abi.anim.pause(this._hostId);
+  }
+  /**
+   * Resumes a paused animation.
+   */
+  resume() {
+    if (!this.done && this._hostId !== null && abi.anim.available) abi.anim.resume(this._hostId);
+  }
+  /** @internal */
+  _finish() {
+    if (this.done) return;
+    this.done = true;
+    const ls = this._listeners;
+    this._listeners = [];
+    for (const fn of ls) fn(this);
+  }
+};
+function doneNow(kind) {
+  const h = new AnimHandle(kind);
+  h._finish();
+  return h;
+}
+function checkTween(opts) {
+  const ms = opts.ms ?? 200;
+  if (ms < 0 || ms > 5e3) throw new CairnError("LIMIT_EXCEEDED", `tween ms must be 0 to 5000: ${ms}`);
+  const ease2 = opts.ease ?? DEFAULT_EASE;
+  easeFn(ease2);
+  return { ms, ease: ease2 };
+}
+function tween(target, to, opts = {}) {
+  const { ms, ease: ease2 } = checkTween(opts);
+  if (!abi.anim.available) {
+    target._tweenFallback(to);
+    return doneNow("tween");
+  }
+  const h = new AnimHandle("tween");
+  h._hostId = abi.anim.tween(target.id, to, { ms, ease: ease2, delay: opts.delay ?? 0, loop: opts.loop ?? 0, yoyo: !!opts.yoyo });
+  abi.anim.done(h._hostId, () => h._finish());
+  if (opts.onDone) h.onDone(opts.onDone);
+  return h;
+}
+function effect(target, name, opts = {}) {
+  if (!EFFECTS.includes(name)) throw new CairnError("UNKNOWN_EFFECT", `unknown effect: ${name}`);
+  if (!abi.anim.available) return doneNow("effect");
+  const h = new AnimHandle("effect");
+  h._hostId = abi.anim.effect(target.id, name, { period: opts.period ?? 1e3, ms: opts.ms ?? 0 });
+  abi.anim.done(h._hostId, () => h._finish());
+  if (opts.onDone) h.onDone(opts.onDone);
+  return h;
+}
+function sequence(...handles) {
+  const out = new AnimHandle("sequence");
+  const step = (i) => {
+    if (i >= handles.length) return out._finish();
+    handles[i].onDone(() => step(i + 1));
+  };
+  step(0);
+  return out;
+}
+function parallel(...handles) {
+  const out = new AnimHandle("parallel");
+  let left = handles.length;
+  if (left === 0) out._finish();
+  for (const h of handles) h.onDone(() => {
+    if (--left === 0) out._finish();
+  });
+  return out;
+}
+function ease(name, t) {
+  return easeFn(name)(t);
+}
+var anim = { tween, effect, sequence, parallel, ease, EFFECTS };
 
 // src/core.ts
 var pending = /* @__PURE__ */ new Map();
@@ -167,9 +418,21 @@ function nextSeq() {
 }
 var Element = class {
   constructor(kind, widget, props = {}, map = {}) {
+    /**
+     * The node's identifier. Unique within its tree.
+     */
     __publicField(this, "id");
+    /**
+     * The element kind the host draws, such as `label` or `gauge`.
+     */
     __publicField(this, "kind");
+    /**
+     * The catalogue widget the kind renders as.
+     */
     __publicField(this, "widget");
+    /**
+     * The container this node is in, or null at the top.
+     */
     __publicField(this, "parent", null);
     __publicField(this, "_tree", null);
     __publicField(this, "_props", {});
@@ -334,6 +597,11 @@ var Element = class {
     if (this._tree) queue(this._tree, ...ps);
     return this;
   }
+  /**
+   * Removes a binding from a property.
+   * @param prop The property name.
+   * @returns This node.
+   */
   unbind(prop) {
     const uiProp = this._map[prop] || prop;
     delete this._bind[uiProp];
@@ -351,6 +619,12 @@ var Element = class {
     l.push(fn);
     return this;
   }
+  /**
+   * Removes an event listener.
+   * @param ev The event name.
+   * @param fn The listener to remove.
+   * @returns This node.
+   */
   off(ev, fn) {
     const l = this._handlers.get(ev);
     const i = l ? l.indexOf(fn) : -1;
@@ -365,12 +639,50 @@ var Element = class {
     this._set("variants", v);
     return this;
   }
-  /** A transition the renderer runs (no JavaScript per frame). */
-  animate(prop, to, ms, ease = "ease") {
-    const anim = { ...this._props.anim || {} };
-    anim[this._map[prop] || prop] = { to, ms, ease };
-    this._set("anim", anim);
-    return this;
+  /**
+   * Animates properties of this node from their current values to the given ones (GMCP+
+   * section 3.2.17). The renderer steps it; no script runs per frame.
+   *
+   * The legacy form `animate(prop, value, ms, ease)` is kept for one cairn version.
+   *
+   * @param to The property values to reach, by name.
+   * @param opts Timing and easing (see {@link TweenOptions}).
+   * @returns The handle.
+   * @throws {CairnError} `UNKNOWN_EASING` or `LIMIT_EXCEEDED`.
+   *
+   * @example
+   * el.animate({ opacity: 0 }, { ms: 300, ease: "outCubic" });
+   */
+  animate(...args) {
+    if (typeof args[0] === "string") {
+      const [prop, value, ms, ease2] = args;
+      return tween(this, { [prop]: value }, { ms: Number(ms ?? 200), ease: ease2 && ease2 !== "ease" ? ease2 : void 0 });
+    }
+    return tween(this, args[0], args[1] ?? {});
+  }
+  /**
+   * Plays a standard effect on this node (GMCP+ section 3.2.17).
+   *
+   * @param name One of the six standard effects.
+   * @param opts The period, the total time and a done listener.
+   * @returns The handle.
+   * @throws {CairnError} `UNKNOWN_EFFECT`.
+   *
+   * @example
+   * el.effect("pulse", { period: 1000 });
+   */
+  effect(name, opts = {}) {
+    return effect(this, name, opts);
+  }
+  /**
+   * Sets properties at once. Called by the animation module when the host cannot animate, so
+   * the node shows its end state.
+   *
+   * @param props The property values, by name.
+   * @internal
+   */
+  _tweenFallback(props) {
+    for (const k of Object.keys(props)) this._set(this._map[k] || k, props[k]);
   }
   /** Unmounts and frees the element. */
   dispose() {
@@ -418,12 +730,26 @@ function toElement(c) {
 var Container = class _Container extends Element {
   constructor() {
     super(...arguments);
+    /**
+     * The child nodes, in order.
+     */
     __publicField(this, "children", []);
   }
+  /**
+   * Adds children at the end.
+   * @param cs The children.
+   * @returns This container.
+   */
   add(...cs) {
     for (const c of cs) this.insert(-1, c);
     return this;
   }
+  /**
+   * Inserts a child at a position.
+   * @param index The position; -1 for the end.
+   * @param c The child.
+   * @returns This container.
+   */
   insert(i, c) {
     const el = toElement(c);
     if (!el) return this;
@@ -436,6 +762,11 @@ var Container = class _Container extends Element {
     }
     return this;
   }
+  /**
+   * Removes a child.
+   * @param c The child.
+   * @returns This container.
+   */
   remove(c) {
     const i = this.children.indexOf(c);
     if (i < 0) return this;
@@ -445,6 +776,10 @@ var Container = class _Container extends Element {
     c._unmount();
     return this;
   }
+  /**
+   * Removes every child.
+   * @returns This container.
+   */
   clear() {
     for (const c of [...this.children]) this.remove(c);
     return this;
@@ -489,6 +824,9 @@ function specOf(o) {
 var Window = class extends Container {
   constructor(opts, existing) {
     super("window", "stack", { id: "root" });
+    /**
+     * The window's id in the window manager.
+     */
     __publicField(this, "windowId");
     __publicField(this, "_opts");
     registry.delete("root");
@@ -508,45 +846,105 @@ var Window = class extends Container {
   _info() {
     return abi.wm.info().windows.find((w) => w.id === this.windowId) || {};
   }
+  /**
+   * Sets the window's title.
+   * @param t The title.
+   * @returns This window.
+   */
   get title() {
     return this._info().title;
   }
+  /**
+   * Sets the window's title.
+   * @param t The title.
+   */
   set title(t) {
     abi.wm.op(this.windowId, "title", t);
   }
+  /**
+   * Sets or gets the window's surface (tile, dock, float, tab, overlay, fullscreen or window).
+   * @param s The surface, when setting.
+   * @returns This window when setting.
+   */
   get surface() {
     return this._info().surface;
   }
+  /**
+   * Sets the window's surface.
+   * @param s The surface: tile, dock, float, tab, overlay, fullscreen or window.
+   */
   set surface(s) {
     abi.wm.op(this.windowId, "surface", s);
   }
+  /**
+   * The window's stacking order.
+   */
   get z() {
     return this._info().z;
   }
+  /**
+   * Minimises the window.
+   * @returns This window.
+   */
   minimise() {
     abi.wm.op(this.windowId, "minimise");
   }
+  /**
+   * Restores a minimised or maximised window.
+   * @returns This window.
+   */
   restore() {
     abi.wm.op(this.windowId, "restore");
   }
+  /**
+   * Maximises the window.
+   * @returns This window.
+   */
   maximise() {
     abi.wm.op(this.windowId, "maximise");
   }
+  /**
+   * Raises the window above the others.
+   * @returns This window.
+   */
   raise() {
     abi.wm.op(this.windowId, "raise");
   }
+  /**
+   * Gives the window the focus on a head.
+   * @param head The head, optional.
+   * @returns This window.
+   */
   focus(head) {
     abi.wm.focus(this.windowId, head || "");
   }
+  /**
+   * Docks the window to an edge of its screen.
+   * @param edge `left`, `right`, `top` or `bottom`.
+   * @returns This window.
+   */
   dockTo(edge) {
     abi.wm.op(this.windowId, "dock", edge);
   }
+  /**
+   * Floats the window at a position.
+   * @param at The position: `{x, y}`, or null to float where it is.
+   * @returns This window.
+   */
   float(at) {
     abi.wm.op(this.windowId, "float", at ? { x: len(at.x), y: len(at.y) } : null);
   }
+  /**
+   * Puts the window in a tab group with another window.
+   * @param other The other window.
+   * @returns This window.
+   */
   tabWith(other) {
     abi.wm.op(this.windowId, "tab", other.windowId);
   }
+  /**
+   * Closes the window.
+   */
   close() {
     flush();
     abi.wm.op(this.windowId, "close");
@@ -572,9 +970,16 @@ var Screen = class {
     __publicField(this, "name", name);
     __publicField(this, "_frame", null);
   }
+  /**
+   * The screen's frame: themed chrome around its panels, or null.
+   */
   get frame() {
     return this._frame;
   }
+  /**
+   * Sets the screen's frame.
+   * @param f The frame, or null to remove it.
+   */
   set frame(f) {
     flush();
     if (this._frame) this._frame._unmount();
@@ -591,9 +996,15 @@ var Screen = class {
     abi.wm.tile(this.name, dir === "row" ? "row" : "column", ws.map((w) => w.windowId));
     return this;
   }
+  /**
+   * The windows on this screen, in order.
+   */
   get windows() {
     return abi.wm.info().windows.filter((w) => w.screen === this.name && windows.has(w.id)).map((w) => windows.get(w.id));
   }
+  /**
+   * Removes the screen and its windows.
+   */
   dispose() {
     this.frame = null;
   }
@@ -607,18 +1018,33 @@ var Theme = class _Theme {
   _get() {
     return abi.wm.theme.get(this.name);
   }
+  /**
+   * The theme's colour roles, such as `p` and `bg`.
+   */
   get roles() {
     return this._get().roles;
   }
+  /**
+   * The theme's fonts, by role.
+   */
   get fonts() {
     return this._get().fonts;
   }
+  /**
+   * The theme's named shapes.
+   */
   get shapes() {
     return this._get().shapes;
   }
+  /**
+   * The theme's sound cues, by event.
+   */
   get sounds() {
     return this._get().sounds;
   }
+  /**
+   * The theme's named states, such as `normal` and `red`.
+   */
   get states() {
     return this._get().states;
   }
@@ -626,6 +1052,11 @@ var Theme = class _Theme {
   get state() {
     return abi.wm.theme.get().state;
   }
+  /**
+   * Sets the world's theme state, which swaps the palette everywhere at once.
+   *
+   * @param s The state name, such as `red`.
+   */
   set state(s) {
     flush();
     abi.wm.theme.state(s);
@@ -661,9 +1092,16 @@ var WindowManager = class {
     }
     return this._console;
   }
+  /**
+   * The current theme.
+   */
   get theme() {
     return new Theme(abi.wm.theme.get().current);
   }
+  /**
+   * Makes a theme current.
+   * @param t The theme, or its name.
+   */
   setTheme(t) {
     flush();
     abi.wm.theme.set(typeof t === "string" ? t : t.name);
@@ -686,6 +1124,9 @@ var WindowManager = class {
     abi.wm.show(name, head || "");
     for (const sc of screens.values()) if (sc.frame) sc.frame._set("current", name);
   }
+  /**
+   * The current screen.
+   */
   get current() {
     const name = abi.wm.info().current;
     return screens.get(name) || new Screen(name);
@@ -701,6 +1142,9 @@ var WindowManager = class {
     if (id === "console") return this.console;
     return windows.get(id) || registry.get(id);
   }
+  /**
+   * The display heads, each with its size.
+   */
   get heads() {
     return abi.wm.info().heads || [];
   }
@@ -789,6 +1233,10 @@ var ConsoleElement = class extends Element {
     this._set("lines", [...this._lines]);
     return this;
   }
+  /**
+   * Removes every line.
+   * @returns This console.
+   */
   clear() {
     this._lines = [];
     this._set("lines", []);
@@ -867,6 +1315,206 @@ function Band(p = {}) {
 }
 accessors(Element, ["text", "value", "max", "items", "fill", "color", "placeholder", "contacts", "lines", "src", "alt"]);
 hooks.label = Label;
+function Bar(p = {}) {
+  return Gauge({ min: 0, max: 100, ...p, orientation: "horizontal" });
+}
+function Toggle(p = {}) {
+  const { text, value, ...rest } = p;
+  return Button({ text: text ?? "", toggle: true, state: value ? "down" : "up", ...rest });
+}
+function Log(p = {}) {
+  return Console(p);
+}
+function Textport(p = {}) {
+  return Console({ id: "textport", ...p });
+}
+var GraphElement = class extends Element {
+  /**
+   * @param p Props: `samples` (the number of samples kept, default 60), `min` and `max`.
+   */
+  constructor(p = {}) {
+    super("label", "label", {});
+    __publicField(this, "_samples", []);
+    __publicField(this, "_max");
+    __publicField(this, "_min");
+    __publicField(this, "_maxValue");
+    this._max = Number(p.samples ?? 60);
+    this._min = Number(p.min ?? 0);
+    this._maxValue = p.max !== void 0 ? Number(p.max) : void 0;
+    this._render();
+  }
+  /**
+   * Appends a sample and drops the oldest when the graph is full.
+   *
+   * @param value The sample.
+   * @returns This graph.
+   */
+  push(value) {
+    this._samples.push(Number(value));
+    if (this._samples.length > this._max) this._samples = this._samples.slice(-this._max);
+    this._render();
+    return this;
+  }
+  /**
+   * Replaces the samples.
+   *
+   * @param samples The samples, oldest first.
+   * @returns This graph.
+   */
+  set(samples) {
+    this._samples = samples.map(Number).slice(-this._max);
+    this._render();
+    return this;
+  }
+  _render() {
+    const bars = "\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588";
+    const top = this._maxValue ?? Math.max(this._min + 1, ...this._samples);
+    const span = top - this._min || 1;
+    const text = this._samples.map((v) => bars[Math.max(0, Math.min(7, Math.round((v - this._min) / span * 7)))]).join("");
+    this._set("text", text);
+  }
+};
+function Graph(p = {}) {
+  return new GraphElement(p);
+}
+var SliderElement = class extends Container {
+  /**
+   * @param p Props: `value`, `min` (default 0), `max` (default 100), `step` (default 1),
+   * `onChange`.
+   */
+  constructor(p = {}) {
+    super("hbox", "row", {});
+    __publicField(this, "_value");
+    __publicField(this, "_label");
+    __publicField(this, "_min");
+    __publicField(this, "_max");
+    __publicField(this, "_step");
+    __publicField(this, "_changes", []);
+    this._min = Number(p.min ?? 0);
+    this._max = Number(p.max ?? 100);
+    this._step = Number(p.step ?? 1);
+    this._value = Math.min(this._max, Math.max(this._min, Number(p.value ?? this._min)));
+    if (p.onChange) this._changes.push(p.onChange);
+    const minus = Button({ text: "\u2212" });
+    this._label = Label({ text: String(this._value) });
+    const plus = Button({ text: "+" });
+    minus.on("click", () => this.set(this._value - this._step));
+    plus.on("click", () => this.set(this._value + this._step));
+    this.add(minus, this._label, plus);
+  }
+  /** The current value. */
+  get value() {
+    return this._value;
+  }
+  /**
+   * Sets the value, clamped to the range, and tells the listeners if it changed.
+   *
+   * @param v The new value.
+   * @returns This slider.
+   */
+  set(v) {
+    const next = Math.min(this._max, Math.max(this._min, Number(v)));
+    if (next === this._value) return this;
+    this._value = next;
+    this._label._set("text", String(next));
+    for (const fn of this._changes) fn(next);
+    return this;
+  }
+  /**
+   * Calls `fn` with the new value whenever it changes.
+   *
+   * @param fn The listener.
+   * @returns This slider.
+   */
+  onChange(fn) {
+    this._changes.push(fn);
+    return this;
+  }
+};
+function Slider(p = {}) {
+  return new SliderElement(p);
+}
+var JoystickElement = class extends Element {
+  /**
+   * @param p Props, such as `label`.
+   */
+  constructor(p = {}) {
+    super("label", "label", {});
+    __publicField(this, "_x", 0);
+    __publicField(this, "_y", 0);
+    if (p.label) this._set("tip", String(p.label));
+    this._draw();
+  }
+  /** The horizontal reading, from -100 to 100. */
+  get x() {
+    return this._x;
+  }
+  /** The vertical reading, from -100 to 100. */
+  get y() {
+    return this._y;
+  }
+  /**
+   * Sets both readings.
+   *
+   * @param x The horizontal reading, -100 to 100.
+   * @param y The vertical reading, -100 to 100.
+   * @returns This joystick.
+   */
+  set(x, y) {
+    this._x = Math.max(-100, Math.min(100, Math.round(x)));
+    this._y = Math.max(-100, Math.min(100, Math.round(y)));
+    this._draw();
+    return this;
+  }
+  _draw() {
+    this._set("text", `X ${String(this._x).padStart(4)}  Y ${String(this._y).padStart(4)}`);
+  }
+};
+function Joystick(p = {}) {
+  return new JoystickElement(p);
+}
+var LightsElement = class extends Element {
+  /**
+   * @param p Props: `names`, the lights to start with, all off.
+   */
+  constructor(p = {}) {
+    super("label", "label", {});
+    __publicField(this, "_lights", /* @__PURE__ */ new Map());
+    for (const n of p.names || []) this._lights.set(n, false);
+    this._draw();
+  }
+  /**
+   * Turns a light on or off, adding it if it is new.
+   *
+   * @param name The light's name.
+   * @param on Whether it is on.
+   * @returns This panel.
+   */
+  set(name, on) {
+    this._lights.set(name, !!on);
+    this._draw();
+    return this;
+  }
+  /**
+   * Whether a light is on.
+   *
+   * @param name The light's name.
+   * @returns True if the light is on.
+   */
+  get(name) {
+    return this._lights.get(name) === true;
+  }
+  _draw() {
+    this._set("text", [...this._lights].map(([n, on]) => `${on ? "\u25CF" : "\u25CB"} ${n}`).join("   "));
+  }
+};
+function Lights(p = {}) {
+  return new LightsElement(p);
+}
+function Viewscreen(p = {}) {
+  const { contacts, ...rest } = p;
+  return Table({ items: contacts || [], columns: ["id", "name", "bearing", "range"], ...rest });
+}
 
 // src/from.ts
 var factories = {
@@ -905,8 +1553,17 @@ var Workspace = class {
   constructor(tree) {
     __publicField(this, "tree", tree);
     __publicField(this, "_handlers", /* @__PURE__ */ new Map());
+    /**
+     * The elements of the workspace's panes.
+     */
     __publicField(this, "elements", []);
   }
+  /**
+   * Subscribes to the workspace's events.
+   * @param ev The event name.
+   * @param fn The listener.
+   * @returns A function that removes the listener.
+   */
   on(ev, fn) {
     let l = this._handlers.get(ev);
     if (!l) {
@@ -927,25 +1584,57 @@ var Workspace = class {
   find(id) {
     return registry.get(id);
   }
+  /**
+   * Sets the status line text for a segment.
+   * @param id The segment id.
+   * @param text The text.
+   */
   status(id, text) {
     abi.workspace.call(this.tree, "status", id, text);
   }
+  /**
+   * Sets the workspace's title.
+   * @param t The title.
+   */
   set title(t) {
     abi.workspace.call(this.tree, "title", t);
   }
+  /**
+   * Enables or disables a menu command.
+   * @param command The command.
+   * @param on Whether it is enabled.
+   */
   enable(command, on) {
     abi.workspace.call(this.tree, "enable", command, on);
   }
+  /**
+   * Gives a pane the focus.
+   * @param pane The pane's id.
+   */
   focus(pane) {
     abi.workspace.call(this.tree, "focus", pane);
   }
+  /**
+   * Closes the workspace.
+   */
   close() {
     abi.workspace.call(this.tree, "close");
   }
+  /**
+   * Asks the player for a line of text.
+   * @param label The question.
+   * @param def The default answer.
+   * @returns The answer, or null if the player cancelled.
+   */
   prompt(label, def = "") {
     flush();
     return new Promise((resolve) => abi.workspace.call(this.tree, "prompt", label, def, (v, ok) => resolve(ok ? v : null)));
   }
+  /**
+   * Asks the player to confirm.
+   * @param text The question.
+   * @returns True if the player confirmed.
+   */
   confirm(text) {
     flush();
     return new Promise((resolve) => abi.workspace.call(this.tree, "confirm", text, (ok) => resolve(ok)));
@@ -986,7 +1675,21 @@ function workspace(spec) {
 }
 
 // src/index.ts
+var features = {};
 var api = {
+  Bar,
+  Toggle,
+  Log,
+  Textport,
+  Graph,
+  Slider,
+  Joystick,
+  Lights,
+  Viewscreen,
+  anim,
+  CairnError,
+  CairnUnsupported,
+  features,
   wm,
   Stack,
   Grid,
@@ -1026,43 +1729,64 @@ var api = {
 };
 abi.install(api);
 export {
+  AnimHandle,
   Band,
+  Bar,
   Button,
+  CairnError,
+  CairnUnsupported,
   Computed,
   Console,
   ConsoleElement,
   Container,
+  EASINGS,
+  EFFECTS,
   Editor,
   Elbow,
   Element,
   Frame,
   Gauge,
+  Graph,
   Grid,
   Image,
   Input,
+  Joystick,
   Label,
+  Lights,
   List,
+  Log,
   Map_,
   Menubar,
   Radar,
   Scene,
   Screen,
+  Slider,
   Split,
   Stack,
   Statusbar,
   Table,
   Tabs,
+  Textport,
   Theme,
+  Toggle,
   Tree,
   Verb,
+  Viewscreen,
   Window,
   WindowManager,
   Workspace,
+  anim,
   computed,
   data,
+  ease,
+  effect,
+  features,
   flush,
   from,
+  parallel,
+  sequence,
   themes,
+  tween,
   verb,
   wm,
   workspace

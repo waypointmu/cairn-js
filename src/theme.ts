@@ -8,6 +8,9 @@ import { nextSeq } from "./element";
 // ---------------------------------------------------------------------------------------------
 // Themes.
 
+/**
+ * The description of a theme: its name, roles, fonts, shapes, sounds and states.
+ */
 export interface ThemeSpec {
   name: string;
   roles?: Record<string, string>;
@@ -24,18 +27,33 @@ export class Theme {
   private _get(): any {
     return abi.wm.theme.get(this.name);
   }
+  /**
+   * The theme's colour roles, such as `p` and `bg`.
+   */
   get roles(): Record<string, string> {
     return this._get().roles;
   }
+  /**
+   * The theme's fonts, by role.
+   */
   get fonts(): Record<string, string> {
     return this._get().fonts;
   }
+  /**
+   * The theme's named shapes.
+   */
   get shapes(): Record<string, string> {
     return this._get().shapes;
   }
+  /**
+   * The theme's sound cues, by event.
+   */
   get sounds(): Record<string, string> {
     return this._get().sounds;
   }
+  /**
+   * The theme's named states, such as `normal` and `red`.
+   */
   get states(): Record<string, Record<string, string>> {
     return this._get().states;
   }
@@ -43,6 +61,11 @@ export class Theme {
   get state(): string {
     return abi.wm.theme.get().state;
   }
+  /**
+   * Sets the world's theme state, which swaps the palette everywhere at once.
+   *
+   * @param s The state name, such as `red`.
+   */
   set state(s: string) {
     flush();
     abi.wm.theme.state(s);
@@ -54,6 +77,9 @@ export class Theme {
   }
 }
 
+/**
+ * The built-in themes, and `register` to add one.
+ */
 export const themes = {
   lcars: new Theme("lcars"),
   plain: new Theme("plain"),

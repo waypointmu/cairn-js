@@ -14,9 +14,16 @@ export class Screen {
   private _frame: Container | null = null;
   constructor(readonly name: string) {}
 
+  /**
+   * The screen's frame: themed chrome around its panels, or null.
+   */
   get frame(): Container | null {
     return this._frame;
   }
+  /**
+   * Sets the screen's frame.
+   * @param f The frame, or null to remove it.
+   */
   set frame(f: Container | null) {
     flush();
     if (this._frame) this._frame._unmount();
@@ -35,10 +42,16 @@ export class Screen {
     return this;
   }
 
+  /**
+   * The windows on this screen, in order.
+   */
   get windows(): Window[] {
     return (abi.wm.info().windows as any[]).filter((w) => w.screen === this.name && windows.has(w.id)).map((w) => windows.get(w.id)!);
   }
 
+  /**
+   * Removes the screen and its windows.
+   */
   dispose(): void {
     this.frame = null;
   }

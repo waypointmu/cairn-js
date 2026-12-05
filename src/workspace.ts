@@ -8,6 +8,9 @@ import { Element, len } from "./element";
 // ---------------------------------------------------------------------------------------------
 // Workspaces: one full-screen environment for both front ends (11).
 
+/**
+ * What a workspace needs: an id, a title, menus, panes, status and a keymap.
+ */
 export interface WorkspaceSpec {
   id?: string;
   title: string;
@@ -16,11 +19,23 @@ export interface WorkspaceSpec {
   status?: Element | { id?: string; text: string }[];
 }
 
+/**
+ * A full-screen environment with panes, a status line and menus.
+ */
 export class Workspace {
   private _handlers = new Map<string, Handler[]>();
+  /**
+   * The elements of the workspace's panes.
+   */
   readonly elements: Element[] = [];
   constructor(readonly tree: string) {}
 
+  /**
+   * Subscribes to the workspace's events.
+   * @param ev The event name.
+   * @param fn The listener.
+   * @returns A function that removes the listener.
+   */
   on(ev: string, fn: Handler): Off {
     let l = this._handlers.get(ev);
     if (!l) {
@@ -44,31 +59,64 @@ export class Workspace {
     return registry.get(id) as T | undefined;
   }
 
+  /**
+   * Sets the status line text for a segment.
+   * @param id The segment id.
+   * @param text The text.
+   */
   status(id: string, text: string): void {
     abi.workspace.call(this.tree, "status", id, text);
   }
+  /**
+   * Sets the workspace's title.
+   * @param t The title.
+   */
   set title(t: string) {
     abi.workspace.call(this.tree, "title", t);
   }
+  /**
+   * Enables or disables a menu command.
+   * @param command The command.
+   * @param on Whether it is enabled.
+   */
   enable(command: string, on: boolean): void {
     abi.workspace.call(this.tree, "enable", command, on);
   }
+  /**
+   * Gives a pane the focus.
+   * @param pane The pane's id.
+   */
   focus(pane: string): void {
     abi.workspace.call(this.tree, "focus", pane);
   }
+  /**
+   * Closes the workspace.
+   */
   close(): void {
     abi.workspace.call(this.tree, "close");
   }
+  /**
+   * Asks the player for a line of text.
+   * @param label The question.
+   * @param def The default answer.
+   * @returns The answer, or null if the player cancelled.
+   */
   prompt(label: string, def = ""): Promise<string | null> {
     flush();
     return new Promise((resolve) => abi.workspace.call(this.tree, "prompt", label, def, (v: string, ok: boolean) => resolve(ok ? v : null)));
   }
+  /**
+   * Asks the player to confirm.
+   * @param text The question.
+   * @returns True if the player confirmed.
+   */
   confirm(text: string): Promise<boolean> {
     flush();
     return new Promise((resolve) => abi.workspace.call(this.tree, "confirm", text, (ok: boolean) => resolve(ok)));
   }
 }
 
+/** @internal Shared between modules; not part of the public API. */
 export function paneOf(p: any, els: Element[]): any {
   if (p.element) {
     els.push(p.element);

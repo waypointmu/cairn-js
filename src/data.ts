@@ -23,6 +23,12 @@ export class Verb {
   constructor(readonly template: string, readonly args: Record<string, unknown> = {}) {}
 }
 
+/**
+ * Makes a verb, a command sent as typed input when pressed. See `core.verb`.
+ * @param template The command template.
+ * @param args Values for the placeholders.
+ * @returns The verb.
+ */
 export function verb(template: string, args?: Record<string, unknown>): Verb {
   return new Verb(template, args || {});
 }

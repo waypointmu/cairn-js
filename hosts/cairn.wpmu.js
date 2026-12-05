@@ -51,6 +51,21 @@ export const abi = {
       state: (...a) => raw.wm.theme.state(...a),
     },
   },
+  // anim: the host's animation. wpmu has none yet: available is false, and cairn degrades.
+  anim: {
+    available: typeof raw.anim === "object" && raw.anim !== null,
+    // tween(targetId, to, opts): start a tween; returns the host's animation id.
+    tween: (...a) => raw.anim.tween(...a),
+    // effect(targetId, name, opts): start a standard effect; returns the host's id.
+    effect: (...a) => raw.anim.effect(...a),
+    // stop(animationId, opts): stop an animation.
+    stop: (...a) => raw.anim.stop(...a),
+    // pause(animationId) and resume(animationId).
+    pause: (...a) => raw.anim.pause(...a),
+    resume: (...a) => raw.anim.resume(...a),
+    // done(animationId, fn): call fn once the animation finishes or stops.
+    done: (...a) => raw.anim.done(...a),
+  },
   workspace: {
     // open(spec, onEvent): open a workspace; returns its tree id.
     open: (...a) => raw.workspace.open(...a),

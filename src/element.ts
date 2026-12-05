@@ -1,25 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // element: Lengths, the Element base class and Container.
 
+import { tween, effect as runEffect, AnimHandle } from "./anim";
+import type { TweenOptions, EffectOptions } from "./anim";
 import { Handler, UIEvent, byNode, dispatcher, eventsOf, hooks, queue, registry } from "./core";
 import { Computed, Verb, data } from "./data";
 
 // ---------------------------------------------------------------------------------------------
 // Lengths, layout and props.
 
+/** @internal Shared between modules; not part of the public API. */
 export type Length = number | string;
+/** @internal Shared between modules; not part of the public API. */
 export interface Size {
   w?: Length;
   h?: Length;
 }
 
+/** @internal Shared between modules; not part of the public API. */
 export function len(v: Length | undefined): string | undefined {
   if (v === undefined || v === null) return undefined;
   return typeof v === "number" ? `${v}c` : String(v);
 }
 
+/** @internal Shared between modules; not part of the public API. */
 export const layoutKeys = ["size", "min", "max", "grow", "gap", "pad", "overflow", "collapse", "order"];
 
+/** @internal Shared between modules; not part of the public API. */
 export let seq = 0;
 
 /** The next number in the shared id sequence. */
@@ -29,9 +36,21 @@ export function nextSeq(): number {
 
 /** The shared base of everything inside a window. */
 export class Element {
+  /**
+   * The node's identifier. Unique within its tree.
+   */
   readonly id: string;
+  /**
+   * The element kind the host draws, such as `label` or `gauge`.
+   */
   readonly kind: string;
+  /**
+   * The catalogue widget the kind renders as.
+   */
   readonly widget: string;
+  /**
+   * The container this node is in, or null at the top.
+   */
   parent: Container | null = null;
   _tree: string | null = null;
   protected _props: Record<string, any> = {};
@@ -207,6 +226,11 @@ export class Element {
     return this;
   }
 
+  /**
+   * Removes a binding from a property.
+   * @param prop The property name.
+   * @returns This node.
+   */
   unbind(prop: string): this {
     const uiProp = this._map[prop] || prop;
     delete this._bind[uiProp];
@@ -226,6 +250,12 @@ export class Element {
     return this;
   }
 
+  /**
+   * Removes an event listener.
+   * @param ev The event name.
+   * @param fn The listener to remove.
+   * @returns This node.
+   */
   off(ev: string, fn: Handler): this {
     const l = this._handlers.get(ev);
     const i = l ? l.indexOf(fn) : -1;
@@ -243,12 +273,52 @@ export class Element {
     return this;
   }
 
-  /** A transition the renderer runs (no JavaScript per frame). */
-  animate(prop: string, to: unknown, ms: number, ease = "ease"): this {
-    const anim = { ...(this._props.anim || {}) };
-    anim[this._map[prop] || prop] = { to, ms, ease };
-    this._set("anim", anim);
-    return this;
+  /**
+   * Animates properties of this node from their current values to the given ones (GMCP+
+   * section 3.2.17). The renderer steps it; no script runs per frame.
+   *
+   * The legacy form `animate(prop, value, ms, ease)` is kept for one cairn version.
+   *
+   * @param to The property values to reach, by name.
+   * @param opts Timing and easing (see {@link TweenOptions}).
+   * @returns The handle.
+   * @throws {CairnError} `UNKNOWN_EASING` or `LIMIT_EXCEEDED`.
+   *
+   * @example
+   * el.animate({ opacity: 0 }, { ms: 300, ease: "outCubic" });
+   */
+  animate(...args: any[]): AnimHandle {
+    if (typeof args[0] === "string") {
+      const [prop, value, ms, ease] = args;
+      return tween(this, { [prop]: value }, { ms: Number(ms ?? 200), ease: ease && ease !== "ease" ? ease : undefined });
+    }
+    return tween(this, args[0], args[1] ?? {});
+  }
+
+  /**
+   * Plays a standard effect on this node (GMCP+ section 3.2.17).
+   *
+   * @param name One of the six standard effects.
+   * @param opts The period, the total time and a done listener.
+   * @returns The handle.
+   * @throws {CairnError} `UNKNOWN_EFFECT`.
+   *
+   * @example
+   * el.effect("pulse", { period: 1000 });
+   */
+  effect(name: string, opts: EffectOptions = {}): AnimHandle {
+    return runEffect(this, name, opts);
+  }
+
+  /**
+   * Sets properties at once. Called by the animation module when the host cannot animate, so
+   * the node shows its end state.
+   *
+   * @param props The property values, by name.
+   * @internal
+   */
+  _tweenFallback(props: Record<string, unknown>): void {
+    for (const k of Object.keys(props)) this._set(this._map[k] || k, props[k]);
   }
 
   /** Unmounts and frees the element. */
@@ -295,8 +365,10 @@ export function accessors(cls: any, names: string[]): void {
 }
 accessors(Element, ["visible", "enabled", "label", "role", "tooltip", "style"]);
 
+/** @internal Shared between modules; not part of the public API. */
 export type Child = Element | string | null | undefined | false;
 
+/** @internal Shared between modules; not part of the public API. */
 export function toElement(c: Child): Element | null {
   if (!c) return null;
   if (typeof c === "string") return hooks.label({ text: c });
@@ -305,13 +377,27 @@ export function toElement(c: Child): Element | null {
 
 /** A container of elements. */
 export class Container extends Element {
+  /**
+   * The child nodes, in order.
+   */
   readonly children: Element[] = [];
 
+  /**
+   * Adds children at the end.
+   * @param cs The children.
+   * @returns This container.
+   */
   add(...cs: Child[]): this {
     for (const c of cs) this.insert(-1, c);
     return this;
   }
 
+  /**
+   * Inserts a child at a position.
+   * @param index The position; -1 for the end.
+   * @param c The child.
+   * @returns This container.
+   */
   insert(i: number, c: Child): this {
     const el = toElement(c);
     if (!el) return this;
@@ -325,6 +411,11 @@ export class Container extends Element {
     return this;
   }
 
+  /**
+   * Removes a child.
+   * @param c The child.
+   * @returns This container.
+   */
   remove(c: Element): this {
     const i = this.children.indexOf(c);
     if (i < 0) return this;
@@ -335,6 +426,10 @@ export class Container extends Element {
     return this;
   }
 
+  /**
+   * Removes every child.
+   * @returns This container.
+   */
   clear(): this {
     for (const c of [...this.children]) this.remove(c);
     return this;

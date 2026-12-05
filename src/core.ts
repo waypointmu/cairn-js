@@ -9,9 +9,12 @@ import { abi } from "./host";
 // ---------------------------------------------------------------------------------------------
 // Batching: one atomic patch per tree per turn.
 
+/** @internal Shared between modules; not part of the public API. */
 export const pending = new Map<string, any[]>();
+/** @internal Shared between modules; not part of the public API. */
 export let scheduled = false;
 
+/** @internal Shared between modules; not part of the public API. */
 export function queue(tree: string, ...ps: any[]): void {
   let l = pending.get(tree);
   if (!l) {
@@ -59,6 +62,12 @@ export class Verb {
   constructor(readonly template: string, readonly args: Record<string, unknown> = {}) {}
 }
 
+/**
+ * Makes a verb, a command sent as typed input when pressed.
+ * @param template The command template, with `{name}` placeholders.
+ * @param args Values for the placeholders.
+ * @returns The verb.
+ */
 export function verb(template: string, args?: Record<string, unknown>): Verb {
   return new Verb(template, args || {});
 }
@@ -77,6 +86,13 @@ export const data = {
 // ---------------------------------------------------------------------------------------------
 // Events.
 
+/**
+ * An event from a node: its tree and node ids, the event name, and its value.
+ * @property tree The tree id.
+ * @property node The node id.
+ * @property name The event name.
+ * @property value The value carried by the event, if any.
+ */
 export interface UIEvent {
   type: string;
   target: Element | Window | null;
@@ -88,27 +104,40 @@ export interface UIEvent {
   stopPropagation(): void;
 }
 
+/** @internal Shared between modules; not part of the public API. */
 export type Handler = (e: any) => void;
+/**
+ * Removes a listener. Returned by `on` methods.
+ */
 export type Off = () => void;
 
+/** @internal Shared between modules; not part of the public API. */
 export const uiToApi: Record<string, string> = { click: "press", pick: "pick", select: "select", change: "change", submit: "submit", toggle: "toggle", resize: "resize", key: "key", link: "link" };
+/** @internal Shared between modules; not part of the public API. */
 export const apiToUi: Record<string, string> = { press: "click" };
 
+/** @internal Shared between modules; not part of the public API. */
 export let dispatcherId: string | null = null;
+/** @internal Shared between modules; not part of the public API. */
 export function dispatcher(): string {
   if (dispatcherId === null) dispatcherId = abi.callback(onUIEvent);
   return dispatcherId as string;
 }
 
+/** @internal Shared between modules; not part of the public API. */
 export let catalogue: Record<string, string[]> | null = null;
+/** @internal Shared between modules; not part of the public API. */
 export function eventsOf(widget: string): string[] {
   if (catalogue === null) catalogue = abi.catalogue() as Record<string, string[]>;
   return catalogue[widget] || [];
 }
 
+/** @internal Shared between modules; not part of the public API. */
 export const byNode = new Map<string, Element>(); // "tree|node" -> element
+/** @internal Shared between modules; not part of the public API. */
 export const registry = new Map<string, Element>(); // user and generated ids -> element (this package only)
 
+/** @internal Shared between modules; not part of the public API. */
 export function onUIEvent(e: { tree: string; node: string; name: string; value: unknown }): void {
   const el = byNode.get(e.tree + "|" + e.node) || null;
   let stopped = false;

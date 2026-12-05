@@ -1,15 +1,21 @@
 # API reference
 
-Generated from `src/` by `tools/apidoc.py`. Each module lists its exported names.
+Generated from the JSDoc in `src/` by `tools/apidoc.py`.
 
+- [anim](anim.md): 11 exported names
 - [containers](containers.md): 5 exported names
 - [core](core.md): 22 exported names
 - [data](data.md): 5 exported names
+- [ease](ease.md): 4 exported names
 - [element](element.md): 11 exported names
+- [errors](errors.md): 2 exported names
 - [from](from.md): 2 exported names
+- [index](index.md): 1 exported names
 - [screen](screen.md): 1 exported names
 - [theme](theme.md): 3 exported names
-- [widgets](widgets.md): 19 exported names
+- [widgets](widgets.md): 32 exported names
 - [window](window.md): 5 exported names
 - [wm](wm.md): 3 exported names
 - [workspace](workspace.md): 4 exported names
+
+Undocumented: 0

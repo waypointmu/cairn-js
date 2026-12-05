@@ -10,6 +10,7 @@ import { wm } from "./wm";
 // ---------------------------------------------------------------------------------------------
 // Plain object trees.
 
+/** @internal Shared between modules; not part of the public API. */
 export const factories: Record<string, (p: any, ...c: Child[]) => Element> = {
   stack: Stack,
   grid: Grid,

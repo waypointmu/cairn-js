@@ -27,6 +27,12 @@ library never depends on what the host does with them, only on the call shape.
 | `abi.wm.theme.register` | `(spec)` | `raw.wm.theme.register` | Add a theme |
 | `abi.wm.theme.extend` | `(base, name, overrides)` | `raw.wm.theme.extend` | A new theme from a base |
 | `abi.wm.theme.state` | `(name)` | `raw.wm.theme.state` | Switch the current theme's named state |
+| `abi.anim.available` | (a flag) | `typeof raw.anim` | True when the host animates. wpmu does not yet: cairn degrades |
+| `abi.anim.tween` | `(targetId, to, opts)` | `raw.anim.tween` | Start a tween; returns the host's animation id |
+| `abi.anim.effect` | `(targetId, name, opts)` | `raw.anim.effect` | Start a standard effect; returns its id |
+| `abi.anim.stop` | `(animationId, opts)` | `raw.anim.stop` | Stop an animation |
+| `abi.anim.pause` / `abi.anim.resume` | `(animationId)` | `raw.anim.pause` / `resume` | Pause or resume |
+| `abi.anim.done` | `(animationId, fn)` | `raw.anim.done` | Call `fn` once the animation finishes or stops |
 | `abi.workspace.open` | `(spec, onEvent)` | `raw.workspace.open` | Open a workspace |
 | `abi.workspace.call` | `(tree, operation, ...args)` | `raw.workspace.call` | An operation on an open workspace |
 | `abi.catalogue` | `()` | `raw.catalogue` | The event catalogue: widget name to event names |
@@ -34,8 +40,9 @@ library never depends on what the host does with them, only on the call shape.
 | `abi.log` | `(level, text)` | `host.log[level]` | Write to the host's log: `error`, `warn` or `info` |
 | `abi.install` | `(api)` | `Object.assign(host.ui, api)` | Publish the library's public API on the host global |
 
-That is 21 host calls, plus `log`, plus `install`, which is host glue and makes no host call of
-its own beyond publishing the API.
+That is 21 host calls for the windows, data, themes and workspaces, plus `log`, plus `install`, which
+publishes the API and makes no host call of its own. The `anim` entries are the host's animation
+surface: a host that lacks it sets `available` to false, and cairn degrades (see stubs.md).
 
 ## The contract
 

@@ -9,7 +9,8 @@ Three layers, from the host up:
 3. **The library** (`src/`). Host-neutral. It builds windows, screens, themes, widgets,
    containers and workspaces on `abi`, and publishes its public API with `abi.install`.
 
-Modules in `src/`, in dependency order: `core` (the batch queue, the element registry, the
+Modules in `src/`, in dependency order: `errors` (CairnError, CairnUnsupported), `ease` (the easing vocabulary),
+`anim` (tweens, effects, handles, sequence and parallel, with the degrading path), `core` (the batch queue, the element registry, the
 event dispatch and the host hooks), `data`, `element` (lengths, `Element`, `Container`),
 `containers`, `widgets`, `window`, `screen`, `theme`, `wm` (the window manager and its single
 instance), `workspace`, `from` (plain object trees). `index` re-exports the public names and

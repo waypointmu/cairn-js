@@ -41,7 +41,21 @@ import { workspace } from "./workspace";
 
 // ---------------------------------------------------------------------------------------------
 
+import { Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen } from "./widgets";
+import { anim, tween, effect, sequence, parallel, ease, EFFECTS, AnimHandle } from "./anim";
+import { CairnError, CairnUnsupported } from "./errors";
+import { EASINGS } from "./ease";
+
+/**
+ * The feature sets this build claims (GMCP+ section 3.2.11). A set is claimed only when every part
+ * of it is implemented and checked. None is claimed yet.
+ */
+export const features: Record<string, string> = {};
+
+export { Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen, anim, tween, effect, sequence, parallel, ease, EFFECTS, AnimHandle, CairnError, CairnUnsupported, EASINGS };
+
 const api = {
+  Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen, anim, CairnError, CairnUnsupported, features,
   wm,
   Stack,
   Grid,

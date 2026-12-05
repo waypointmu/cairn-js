@@ -8,8 +8,10 @@ import { Container, Length, Size, len } from "./element";
 // ---------------------------------------------------------------------------------------------
 // Windows.
 
+/** @internal Shared between modules; not part of the public API. */
 export type Surface = "tile" | "dock" | "float" | "tab" | "overlay" | "fullscreen" | "window";
 
+/** @internal Shared between modules; not part of the public API. */
 export interface WindowOptions {
   id?: string;
   title?: string;
@@ -29,6 +31,7 @@ export interface WindowOptions {
   variants?: Record<string, Partial<WindowOptions>>;
 }
 
+/** @internal Shared between modules; not part of the public API. */
 export function specOf(o: WindowOptions): any {
   const size = (s?: Size) => (s ? { w: len(s.w), h: len(s.h) } : undefined);
   const spec: any = { ...o, size: size(o.size), min: size(o.min), max: size(o.max) };
@@ -42,6 +45,9 @@ export function specOf(o: WindowOptions): any {
 
 /** A window: a container with a surface, z-order and focus, managed by the WindowManager. */
 export class Window extends Container {
+  /**
+   * The window's id in the window manager.
+   */
   windowId: string;
   private _opts: WindowOptions;
 
@@ -67,46 +73,106 @@ export class Window extends Container {
     return (abi.wm.info().windows as any[]).find((w) => w.id === this.windowId) || {};
   }
 
+  /**
+   * Sets the window's title.
+   * @param t The title.
+   * @returns This window.
+   */
   get title(): string {
     return this._info().title;
   }
+  /**
+   * Sets the window's title.
+   * @param t The title.
+   */
   set title(t: string) {
     abi.wm.op(this.windowId, "title", t);
   }
+  /**
+   * Sets or gets the window's surface (tile, dock, float, tab, overlay, fullscreen or window).
+   * @param s The surface, when setting.
+   * @returns This window when setting.
+   */
   get surface(): Surface {
     return this._info().surface;
   }
+  /**
+   * Sets the window's surface.
+   * @param s The surface: tile, dock, float, tab, overlay, fullscreen or window.
+   */
   set surface(s: Surface) {
     abi.wm.op(this.windowId, "surface", s);
   }
+  /**
+   * The window's stacking order.
+   */
   get z(): number {
     return this._info().z;
   }
 
+  /**
+   * Minimises the window.
+   * @returns This window.
+   */
   minimise(): void {
     abi.wm.op(this.windowId, "minimise");
   }
+  /**
+   * Restores a minimised or maximised window.
+   * @returns This window.
+   */
   restore(): void {
     abi.wm.op(this.windowId, "restore");
   }
+  /**
+   * Maximises the window.
+   * @returns This window.
+   */
   maximise(): void {
     abi.wm.op(this.windowId, "maximise");
   }
+  /**
+   * Raises the window above the others.
+   * @returns This window.
+   */
   raise(): void {
     abi.wm.op(this.windowId, "raise");
   }
+  /**
+   * Gives the window the focus on a head.
+   * @param head The head, optional.
+   * @returns This window.
+   */
   focus(head?: string): void {
     abi.wm.focus(this.windowId, head || "");
   }
+  /**
+   * Docks the window to an edge of its screen.
+   * @param edge `left`, `right`, `top` or `bottom`.
+   * @returns This window.
+   */
   dockTo(edge: "left" | "right" | "top" | "bottom"): void {
     abi.wm.op(this.windowId, "dock", edge);
   }
+  /**
+   * Floats the window at a position.
+   * @param at The position: `{x, y}`, or null to float where it is.
+   * @returns This window.
+   */
   float(at?: { x: Length; y: Length }): void {
     abi.wm.op(this.windowId, "float", at ? { x: len(at.x), y: len(at.y) } : null);
   }
+  /**
+   * Puts the window in a tab group with another window.
+   * @param other The other window.
+   * @returns This window.
+   */
   tabWith(other: Window): void {
     abi.wm.op(this.windowId, "tab", other.windowId);
   }
+  /**
+   * Closes the window.
+   */
   close(): void {
     flush();
     abi.wm.op(this.windowId, "close");
@@ -126,4 +192,5 @@ export class Window extends Container {
   }
 }
 
+/** @internal Shared between modules; not part of the public API. */
 export const windows = new Map<string, Window>();

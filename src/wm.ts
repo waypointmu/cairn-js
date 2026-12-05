@@ -11,6 +11,7 @@ import { Window, WindowOptions, windows } from "./window";
 // ---------------------------------------------------------------------------------------------
 // The WindowManager.
 
+/** @internal Shared between modules; not part of the public API. */
 export const screens = new Map<string, Screen>();
 
 /** One per world, shared by every display. */
@@ -29,10 +30,17 @@ export class WindowManager {
     return this._console;
   }
 
+  /**
+   * The current theme.
+   */
   get theme(): Theme {
     return new Theme(abi.wm.theme.get().current);
   }
 
+  /**
+   * Makes a theme current.
+   * @param t The theme, or its name.
+   */
   setTheme(t: Theme | string): void {
     flush();
     abi.wm.theme.set(typeof t === "string" ? t : t.name);
@@ -58,6 +66,9 @@ export class WindowManager {
     for (const sc of screens.values()) if (sc.frame) sc.frame._set("current", name);
   }
 
+  /**
+   * The current screen.
+   */
   get current(): Screen {
     const name = abi.wm.info().current;
     return screens.get(name) || new Screen(name);
@@ -76,6 +87,9 @@ export class WindowManager {
     return ((windows.get(id) as unknown) || (registry.get(id) as unknown)) as T | undefined;
   }
 
+  /**
+   * The display heads, each with its size.
+   */
   get heads(): any[] {
     return abi.wm.info().heads || [];
   }
@@ -120,6 +134,9 @@ export class WindowManager {
   }
 }
 
+/**
+ * The window manager: one per world, shared by every display.
+ */
 export const wm = new WindowManager();
 wm._subscribe();
 
