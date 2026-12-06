@@ -103,7 +103,11 @@ export class Workspace {
    */
   prompt(label: string, def = ""): Promise<string | null> {
     flush();
-    return new Promise((resolve) => abi.workspace.call(this.tree, "prompt", label, def, (v: string, ok: boolean) => resolve(ok ? v : null)));
+    return new Promise((resolve) => {
+      const r = abi.workspace.call(this.tree, "prompt", label, def, (v: string, ok: boolean) => resolve(ok ? v : null));
+      // A host that returns nothing did not show the prompt: it is cancelled at once.
+      if (r === undefined || r === null) resolve(null);
+    });
   }
   /**
    * Asks the player to confirm.
@@ -112,7 +116,11 @@ export class Workspace {
    */
   confirm(text: string): Promise<boolean> {
     flush();
-    return new Promise((resolve) => abi.workspace.call(this.tree, "confirm", text, (ok: boolean) => resolve(ok)));
+    return new Promise((resolve) => {
+      const r = abi.workspace.call(this.tree, "confirm", text, (ok: boolean) => resolve(ok));
+      // A host that returns nothing did not show the confirmation: it is declined at once.
+      if (r === undefined || r === null) resolve(false);
+    });
   }
 }
 

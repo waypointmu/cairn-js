@@ -183,6 +183,20 @@ function degradedAnimation(): void {
   reportDegraded("feature", "animation", "not_implemented");
 }
 
+/**
+ * Records the id the host returned for a started animation and registers the done callback. A host
+ * that returns no id (`undefined` or `null`) cannot report the animation, so the handle finishes at
+ * once, as a degraded animation does.
+ */
+function hostId(id: string | null | undefined, h: AnimHandle): string | null {
+  if (id === undefined || id === null) {
+    h._finish();
+    return null;
+  }
+  abi.anim.done(id, () => h._finish());
+  return id;
+}
+
 /** A handle that is done at once: a degraded animation. */
 function doneNow(kind: string): AnimHandle {
   const h = new AnimHandle(kind);
@@ -237,8 +251,7 @@ export function tween(target: Tweenable, to: Record<string, unknown>, opts: Twee
   }
   const h = new AnimHandle("tween");
   h._start = () => {
-    h._hostId = abi.anim.tween(target.id, to, { ms, ease, delay: opts.delay ?? 0, loop: opts.loop ?? 0, yoyo: !!opts.yoyo });
-    abi.anim.done(h._hostId, () => h._finish());
+    h._hostId = hostId(abi.anim.tween(target.id, to, { ms, ease, delay: opts.delay ?? 0, loop: opts.loop ?? 0, yoyo: !!opts.yoyo }), h);
   };
   h._jump = () => target._tweenFallback(to);
   if (opts.onDone) h.onDone(opts.onDone);
@@ -265,8 +278,7 @@ export function effect(target: Tweenable, name: string, opts: EffectOptions = {}
   if (reducedMotion()) return doneNow("effect");
   const h = new AnimHandle("effect");
   h._start = () => {
-    h._hostId = abi.anim.effect(target.id, name, { period: opts.period ?? 1000, ms: opts.ms ?? 0 });
-    abi.anim.done(h._hostId, () => h._finish());
+    h._hostId = hostId(abi.anim.effect(target.id, name, { period: opts.period ?? 1000, ms: opts.ms ?? 0 }), h);
   };
   if (opts.onDone) h.onDone(opts.onDone);
   h._launch();

@@ -3,7 +3,7 @@
 
 import { abi } from "./host";
 import { flush, raw, registry } from "./core";
-import { Container, Length, Size, len } from "./element";
+import { Container, Length, Size, len, nextSeq } from "./element";
 
 // ---------------------------------------------------------------------------------------------
 // Windows.
@@ -52,8 +52,12 @@ export class Window extends Container {
   private _opts: WindowOptions;
 
   constructor(opts: WindowOptions, existing?: { id: string; tree: string }) {
-    super("window", "stack", { id: "root" });
-    registry.delete("root");
+    // The root node's id is unique per window, so the host can tell two windows' roots apart
+    // (animation and element-state calls name a node by id alone). A window with no id of its own
+    // yet (the host assigns it in wm.window) gets a generated key here.
+    const key = existing ? existing.id : opts.id || `w${nextSeq()}`;
+    super("window", "stack", { id: `root:${key}` });
+    registry.delete(this.id);
     (this as any)._layout.dir = "col";
     this._opts = { ...opts };
     this.windowId = existing ? existing.id : opts.id || "";

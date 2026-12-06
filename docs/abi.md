@@ -274,7 +274,7 @@ Creates a window on the current screen. Called by `Window._open()` in `src/windo
 | Argument | Type | Required | Meaning |
 |---|---|---|---|
 | `spec` | object | yes | The window's options after `specOf` (shape S1). Every key the package gave is forwarded unchanged. |
-| `node` | object | yes | The window's root node (shape S3): id `"root"`, widget `"stack"`, column layout, and the children. |
+| `node` | object | yes | The window's root node (shape S3): id `"root:<key>"` (Known gaps, item 8), widget `"stack"`, column layout, and the children. |
 
 **Returns.** An object `{ id: string, tree: string }` (shape S13). The library sets `windowId` to
 `id` and mounts the node tree under `tree`.
@@ -537,8 +537,8 @@ raises its own errors before the call: `UNSUPPORTED_PROPERTY` (a name outside th
 
 **Degradation.** When the flag is false, or `reducedMotion()` is true (`abi.wm.info().reducedMotion
 === true`), the library does not call this entry: it sets the end state at once. If the host
-returns `undefined` or `null`, the library still calls `abi.anim.done(undefined, fn)`, and the
-handle is never done unless the host calls `fn` some other way. A sequence that waits on it stalls.
+returns `undefined` or `null`, the library does not call `abi.anim.done`: the handle is finished at
+once, as a degraded animation is, and a sequence waiting on it moves on.
 
 ### `abi.anim.effect(targetId, name, opts)`
 
@@ -699,14 +699,16 @@ The two callbacks are JavaScript functions passed directly to the host, not regi
 `abi.callback`. `value` is a string; `ok` is `true` when the player accepted. `Workspace.prompt`
 resolves `null` when `ok` is false.
 
-**Returns.** Ignored, except that the host must call the callbacks above.
+**Returns.** Ignored, except for `prompt` and `confirm`: if the host returns `undefined` or `null`
+from the call, the library treats the prompt as cancelled at once (`prompt` resolves `null`,
+`confirm` resolves `false`). A host that shows a prompt and calls back later must therefore return a
+value other than `undefined` or `null`, or the cancel comes first.
 
 **Errors.** The host may raise; it propagates from the `Workspace` method.
 
 **Degradation.** A no-op for `status`, `title`, `enable`, `focus` and `close` is silent. For
-`prompt` and `confirm` the callback never runs, and the promise never settles: the package waits
-forever. A host that cannot show a prompt should call the callback at once with a cancel (`ok`
-false).
+`prompt` and `confirm`, a host that returns nothing gets the cancel described above. A host that
+cannot show a prompt should call the callback with a cancel (`ok` false) or return nothing.
 
 ---
 
@@ -1155,12 +1157,13 @@ behaviour; the source is unchanged.
    wrote them (S8), with API names. The emulated hover path translates them through `_map` (for
    example `tooltip` becomes `tip`). A host that draws states and an emulated hover can therefore
    see different names for the same override.
-8. **Node ids are not unique across trees.** Every window's root node has the id `"root"`
-   (`src/window.ts`). `abi.anim.*` and `abi.el.set` name a node by id alone, so the host cannot
-   tell two windows' roots apart. Package-chosen ids can collide the same way.
-9. **A `nil` animation id is not guarded.** If `abi.anim.tween` returns `undefined`, the library
-   calls `abi.anim.done(undefined, fn)` and the handle never finishes. `stop` still calls the host
-   with `undefined`, because the check is `!== null`.
+8. **Node ids are not unique across trees.** Package-chosen ids can collide across windows, since
+   `abi.anim.*` and `abi.el.set` name a node by id alone. A window's root node is `root:<key>`,
+   where `<key>` is the window's `id` when the package gave one, else a generated key (`w<n>`), so
+   two windows' roots differ (`src/window.ts`).
+9. **A `nil` animation id finishes the handle.** If `abi.anim.tween` or `abi.anim.effect` returns
+   `undefined` or `null`, the library finishes the handle at once and does not call
+   `abi.anim.done`.
 10. **Errors from `el.set` escape.** The call runs in a microtask, outside any catch.
 11. **Support report items do not carry `lang`.** The library sends `{ kind, name, reason }` only.
 12. **The catalogue's element kinds are not read.** The library uses only event names from
@@ -1171,8 +1174,9 @@ behaviour; the source is unchanged.
 14. **Window-manager event kinds are not defined in the source.** The library reads `kind`,
     `detail`, `window` and `head`. The docstring of `wm.on` in `src/wm.ts` lists `screen`, `focus`,
     `theme` and `head`; `window` is used by the library for close events but is not in that list.
-15. **Prompt and confirm callbacks have no timeout.** If the host never calls them, the promise
-    never settles.
+15. **Prompt and confirm settle on a nil return.** If the host returns nothing from
+    `abi.workspace.call`, the promise settles at once with `null` or `false`. A host that calls
+    back later must return a non-nil value (see `abi.workspace.call`).
 16. **`inset` in ThemeSpec is never read.** Its shape and meaning are not defined in `src/`.
 17. **`docs/conformance.md` states `cairn.abi` as `1` (row 10.4, and the list of divergences).** The
     value is `17` (`src/version.ts`, `manifest.json`). That document is not changed here.

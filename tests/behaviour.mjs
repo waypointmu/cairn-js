@@ -166,8 +166,9 @@ assert.equal(rd._props.contacts.length, 1, "its contacts are its contacts");
 const hostCalls = [];
 const doneFns = {};
 let nextAnim = 0;
+let nilIds = false; // when true, the host's tween returns no id
 const liveAnim = {
-  tween: (target, to) => { const id = "anim" + ++nextAnim; hostCalls.push(["tween", target, id]); return id; },
+  tween: (target, to) => { if (nilIds) return undefined; const id = "anim" + ++nextAnim; hostCalls.push(["tween", target, id]); return id; },
   effect: (target, name) => { const id = "anim" + ++nextAnim; hostCalls.push(["effect", target, name, id]); return id; },
   stop: (id, opts) => hostCalls.push(["stop", id, !!opts.finish]),
   pause: (id) => hostCalls.push(["pause", id]),
@@ -221,6 +222,19 @@ await new Promise((r) => setTimeout(r, 0));
 assert.ok(tweenedTargets().filter((t) => t === lb.id).length === 2, "stopping the first handle starts the second");
 live.anim.stop(h6);
 assert.equal(seq2.done, true, "the sequence finishes when its last handle stops");
+
+// a host that returns no animation id: the handle finishes at once, and onDone fires
+{
+  nilIds = true;
+  const hn = live.anim.tween(la, { opacity: 0 }, { ms: 100 });
+  let firedNil = false;
+  hn.onDone(() => { firedNil = true; });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(hn.done, true, "a nil animation id finishes the handle");
+  assert.equal(firedNil, true, "a nil animation id calls onDone");
+  assert.equal(doneFns["undefined"], undefined, "abi.anim.done is not called with a nil id");
+  nilIds = false;
+}
 
 // --- the ABI's timer and attention entries forward to the host (hosts/cairn.wpmu.js): a fresh
 // copy of the ABI is loaded against a recording host, so these calls do not depend on the rest.
@@ -472,6 +486,35 @@ assert.throws(() => cairn.Textport({ visible: false }), (e) => e.code === "TEXTP
   const scr = new cairn.Screen("main");
   scr.dispose();
   assert.equal(scr.frame, null, "dispose clears the frame");
+}
+
+// --- Problem 1: each window's root node has its own id, so two windows' roots differ
+{
+  const rootIds = [];
+  overrides["raw.wm.window"] = (spec, node) => { rootIds.push(node.id); return { id: "win" + rootIds.length, tree: "tree" + rootIds.length }; };
+  cairn.wm.window({ id: "alpha" }, cairn.Label({ text: "a" }));
+  cairn.wm.window({ id: "beta" }, cairn.Label({ text: "b" }));
+  cairn.wm.window({}, cairn.Label({ text: "c" }));
+  cairn.wm.window({}, cairn.Label({ text: "d" }));
+  assert.notEqual(rootIds[0], rootIds[1], "two windows with ids get different root ids");
+  assert.notEqual(rootIds[2], rootIds[3], "two windows without ids get different root ids");
+  assert.equal(new Set(rootIds).size, 4, "every window's root id is unique");
+  assert.ok(rootIds[0].includes("alpha") && rootIds[1].includes("beta"), "a root id is derived from the window's id");
+  delete overrides["raw.wm.window"];
+}
+
+// --- Problem 2: prompt and confirm settle when the host returns nothing, and work when it calls back
+{
+  overrides["raw.workspace.open"] = () => "ws-tree";
+  const wsp = cairn.workspace({ title: "t", panes: { id: "p9", element: cairn.Label({ text: "p" }) } });
+  overrides["raw.workspace.call"] = () => undefined;
+  assert.equal(await wsp.prompt("name?", "x"), null, "a prompt the host returns nothing for settles with null");
+  assert.equal(await wsp.confirm("sure?"), false, "a confirm the host returns nothing for settles with false");
+  overrides["raw.workspace.call"] = (tree, op, ...args) => { args[args.length - 1](args.length === 3 ? "typed" : true, true); return "shown"; };
+  assert.equal(await wsp.prompt("name?", "x"), "typed", "a host that calls the prompt callback settles with the value");
+  assert.equal(await wsp.confirm("sure?"), true, "a host that calls the confirm callback settles with its answer");
+  delete overrides["raw.workspace.call"];
+  delete overrides["raw.workspace.open"];
 }
 
 console.log("cairn wpmu behaviour: ok");

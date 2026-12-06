@@ -362,6 +362,14 @@ function reducedMotion() {
 function degradedAnimation() {
   reportDegraded("feature", "animation", "not_implemented");
 }
+function hostId(id, h) {
+  if (id === void 0 || id === null) {
+    h._finish();
+    return null;
+  }
+  abi.anim.done(id, () => h._finish());
+  return id;
+}
 function doneNow(kind) {
   const h = new AnimHandle(kind);
   h._finish();
@@ -393,8 +401,7 @@ function tween(target, to, opts = {}) {
   }
   const h = new AnimHandle("tween");
   h._start = () => {
-    h._hostId = abi.anim.tween(target.id, to, { ms, ease: ease2, delay: opts.delay ?? 0, loop: opts.loop ?? 0, yoyo: !!opts.yoyo });
-    abi.anim.done(h._hostId, () => h._finish());
+    h._hostId = hostId(abi.anim.tween(target.id, to, { ms, ease: ease2, delay: opts.delay ?? 0, loop: opts.loop ?? 0, yoyo: !!opts.yoyo }), h);
   };
   h._jump = () => target._tweenFallback(to);
   if (opts.onDone) h.onDone(opts.onDone);
@@ -411,8 +418,7 @@ function effect(target, name, opts = {}) {
   if (reducedMotion()) return doneNow("effect");
   const h = new AnimHandle("effect");
   h._start = () => {
-    h._hostId = abi.anim.effect(target.id, name, { period: opts.period ?? 1e3, ms: opts.ms ?? 0 });
-    abi.anim.done(h._hostId, () => h._finish());
+    h._hostId = hostId(abi.anim.effect(target.id, name, { period: opts.period ?? 1e3, ms: opts.ms ?? 0 }), h);
   };
   if (opts.onDone) h.onDone(opts.onDone);
   h._launch();
@@ -1048,13 +1054,14 @@ function specOf(o) {
 }
 var Window = class extends Container {
   constructor(opts, existing) {
-    super("window", "stack", { id: "root" });
+    const key = existing ? existing.id : opts.id || `w${nextSeq()}`;
+    super("window", "stack", { id: `root:${key}` });
     /**
      * The window's id in the window manager.
      */
     __publicField(this, "windowId");
     __publicField(this, "_opts");
-    registry.delete("root");
+    registry.delete(this.id);
     this._layout.dir = "col";
     this._opts = { ...opts };
     this.windowId = existing ? existing.id : opts.id || "";
@@ -1072,9 +1079,7 @@ var Window = class extends Container {
     return abi.wm.info().windows.find((w) => w.id === this.windowId) || {};
   }
   /**
-   * Sets the window's title.
-   * @param t The title.
-   * @returns This window.
+   * The window's title.
    */
   get title() {
     return this._info().title;
@@ -1087,9 +1092,7 @@ var Window = class extends Container {
     abi.wm.op(this.windowId, "title", t);
   }
   /**
-   * Sets or gets the window's surface (tile, dock, float, tab, overlay, fullscreen or window).
-   * @param s The surface, when setting.
-   * @returns This window when setting.
+   * The window's surface (tile, dock, float, tab, overlay, fullscreen or window).
    */
   get surface() {
     return this._info().surface;
@@ -1962,7 +1965,10 @@ var Workspace = class {
    */
   prompt(label, def = "") {
     flush();
-    return new Promise((resolve) => abi.workspace.call(this.tree, "prompt", label, def, (v, ok) => resolve(ok ? v : null)));
+    return new Promise((resolve) => {
+      const r = abi.workspace.call(this.tree, "prompt", label, def, (v, ok) => resolve(ok ? v : null));
+      if (r === void 0 || r === null) resolve(null);
+    });
   }
   /**
    * Asks the player to confirm.
@@ -1971,7 +1977,10 @@ var Workspace = class {
    */
   confirm(text) {
     flush();
-    return new Promise((resolve) => abi.workspace.call(this.tree, "confirm", text, (ok) => resolve(ok)));
+    return new Promise((resolve) => {
+      const r = abi.workspace.call(this.tree, "confirm", text, (ok) => resolve(ok));
+      if (r === void 0 || r === null) resolve(false);
+    });
   }
 };
 function paneOf(p, els) {

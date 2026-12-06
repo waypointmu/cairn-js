@@ -60,10 +60,8 @@ windowId:
 
 ### `Window.title`
 
-Sets the window's title.
+The window's title.
 
-- `t`: The title.
-- Returns: This window.
 
 ```ts
 get title(
@@ -81,10 +79,8 @@ set title(
 
 ### `Window.surface`
 
-Sets or gets the window's surface (tile, dock, float, tab, overlay, fullscreen or window).
+The window's surface (tile, dock, float, tab, overlay, fullscreen or window).
 
-- `s`: The surface, when setting.
-- Returns: This window when setting.
 
 ```ts
 get surface(
