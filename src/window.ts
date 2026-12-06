@@ -74,9 +74,7 @@ export class Window extends Container {
   }
 
   /**
-   * Sets the window's title.
-   * @param t The title.
-   * @returns This window.
+   * The window's title.
    */
   get title(): string {
     return this._info().title;
@@ -89,9 +87,7 @@ export class Window extends Container {
     abi.wm.op(this.windowId, "title", t);
   }
   /**
-   * Sets or gets the window's surface (tile, dock, float, tab, overlay, fullscreen or window).
-   * @param s The surface, when setting.
-   * @returns This window when setting.
+   * The window's surface (tile, dock, float, tab, overlay, fullscreen or window).
    */
   get surface(): Surface {
     return this._info().surface;
