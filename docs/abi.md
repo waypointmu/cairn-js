@@ -115,13 +115,13 @@ module calls the host.
 
 | Argument | Type | Required | Meaning |
 |---|---|---|---|
-| (none) | | | `abi.version` is a property. Its value must be the number `17`. |
+| (none) | | | `abi.version` is a property. Its value must be the number `18`. |
 
-**Returns.** Not a return value. The library compares with `!==`, so the string `"17"`, `null`
+**Returns.** Not a return value. The library compares with `!==`, so the string `"18"`, `null`
 and `undefined` all fail.
 
 **Errors.** The library throws `CairnError` with code `ABI_MISMATCH` and reason `abi_mismatch`
-when `abi.version !== 17`. The message names both versions. The library does not load: no
+when `abi.version !== 18`. The message names both versions. The library does not load: no
 module that calls the host runs.
 
 **Degradation.** None. A host with another value, or without the property, is refused at load.
@@ -1042,11 +1042,11 @@ call.
 
 | Name | Where | Value |
 |---|---|---|
-| `abi.version` | host file | `17` |
-| `abiVersion` | `src/version.ts`; `cairn.abi` | `17` |
+| `abi.version` | host file | `18` |
+| `abiVersion` | `src/version.ts`; `cairn.abi` | `18` |
 | `version` | `src/version.ts`; `cairn.version` | `"0.2.0"` |
 | `requiresEngine` | `src/version.ts`; `cairn.requiresEngine` | `">=0.1.0-beta9"` |
-| `manifest.json` | repository root | `{ "version": "0.2.0", "abi": 17, "requires": { "engine": ">=0.1.0-beta9" } }` |
+| `manifest.json` | repository root | `{ "version": "0.2.0", "abi": 18, "requires": { "engine": ">=0.1.0-beta9" } }` |
 
 ---
 
@@ -1055,7 +1055,7 @@ call.
 Three numbers describe a build. Each changes for its own reason.
 
 - **The ABI version** is an integer. It changes when an entry changes shape: its name, its arguments
-  or its return value, or when an entry is added or removed. It is declared by `version: 17` on the
+  or its return value, or when an entry is added or removed. It is declared by `version: 18` on the
   `abi` object in the host file. The library checks it at load (`src/version.ts`) with `!==`, and
   refuses the library with `ABI_MISMATCH` (reason `abi_mismatch`) on any other value.
 - **The cairn version** (`version`, semver, `0.2.0`) changes with the library. It does not change the
@@ -1067,11 +1067,19 @@ Three numbers describe a build. Each changes for its own reason.
 When the ABI version changes, `manifest.json` changes too, and the engine requirement is raised to the
 first engine that implements the new shape.
 
-**History.** The source records two ABI versions: `1` (the first commit that declares one, `c19206c`)
-and `17` (`7b731e3`). The numbers between were never committed. The change from 1 to 17 is:
+**History.** The source records three ABI versions: `1` (the first commit that declares one, `c19206c`),
+`17` (`7b731e3`) and `18`. The numbers between were never committed. The change from 1 to 17 is:
 
 - added: the `el` group (`bind`, `set`, `setState`) and `gmcp.supportReport`;
 - removed: `states.available` (its job is now done by the presence of `abi.el.setState`).
+
+The change from 17 to 18 matches the engine's `core.APIVersion` 18, which added the renderer animation
+under `ui._raw.anim` (`lang/js/api_anim.go`). The six `abi.anim` entries are the same names and argument
+order as the engine's `tween`, `effect`, `stop`, `pause`, `resume` and `done`, so no entry changed shape;
+the version moves because the host surface behind `abi.anim` is now provided by the engine. The host
+reports `abi.anim.available` as `typeof raw.anim === "object"`, which is true once the engine exposes
+that object. The engine returns animation ids as JavaScript numbers (`Anim.ID` is an `int`), where this
+document says string; the library stores and passes them back unchanged, so no behaviour depends on the type.
 
 The `timer` group is not in that diff. Of the `el` group, only `set` and the presence of `setState` are
 used; `bind` is not called.
@@ -1086,7 +1094,7 @@ The library will not load without these. They are the only calls made at load:
 
 | Entry | Why |
 |---|---|
-| `abi.version` = `17` | `src/version.ts` checks it first. |
+| `abi.version` = `18` | `src/version.ts` checks it first. |
 | `abi.wm.on` (a function) | Called at load by `wm._subscribe()`. |
 | `abi.install` (a function) | Called last, by `src/index.ts`. |
 
@@ -1224,14 +1232,14 @@ behaviour; the source is unchanged.
     `abi.workspace.call`, the promise settles at once with `null` or `false`. A host that calls
     back later must return a non-nil value (see `abi.workspace.call`).
 16. **`inset` in ThemeSpec is never read.** Its shape and meaning are not defined in `src/`.
-17. **`docs/conformance.md` states `cairn.abi` as `1` (row 10.4, and the list of divergences).** The
-    value is `17` (`src/version.ts`, `manifest.json`). That document is not changed here.
+17. **`docs/conformance.md` stated `cairn.abi` as `1` (row 10.4, and the list of divergences).** Resolved:
+    it now states `18`, the value in `src/version.ts` and `manifest.json`.
 18. **The reference host's "Not in the ABI" table listed `wpmu.ui.el.*` as unused.** `abi.el.set`
     forwards to `host.ui.el.set`, and `abi.el.setState` to `host.ui.el.setState`. The table is
     corrected above.
 19. **Whether the WaypointMU host defines `ui.el.setState` cannot be checked here.** The reference
     host decides at load (`typeof host.ui.el?.setState === "function"`). The library's behaviour
     follows that decision; this repository does not show it.
-20. **The version history between 1 and 17 is not recorded.** Only the two committed values exist.
+20. **The version history between 1 and 17 is not recorded.** Only the committed values exist (1, 17, 18).
 21. **`docs/stubs.md` says "A port must provide every name in the ABI".** That is stricter than the
     list above. The minimum set is in Porting. `stubs.md` is not changed here.

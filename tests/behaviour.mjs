@@ -290,14 +290,14 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 
 // --- L2: the version, the ABI version, the manifest, and the load-time ABI check
 assert.equal(globalThis.wpmu.ui.version, "0.2.0", "cairn.version is semver");
-assert.equal(globalThis.wpmu.ui.abi, 17, "cairn.abi is the ABI version the library needs");
+assert.equal(globalThis.wpmu.ui.abi, 18, "cairn.abi is the ABI version the library needs");
 const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-assert.deepEqual(manifest, { id: "cairn", version: "0.2.0", abi: 17, requires: { engine: ">=0.1.0-beta9" } }, "the library record states the engine it needs");
+assert.deepEqual(manifest, { id: "cairn", version: "0.2.0", abi: 18, requires: { engine: ">=0.1.0-beta9" } }, "the library record states the engine it needs");
 {
   // A bundle whose ABI declares another version is refused at load, with reason abi_mismatch.
   const src = readFileSync(new URL("../dist/cairn.wpmu.js", import.meta.url), "utf8");
-  assert.equal(src.split("\n  version: 17,").length - 1, 1, "the bundle carries one ABI version line");
-  const other = src.replace("\n  version: 17,", "\n  version: 2,");
+  assert.equal(src.split("\n  version: 18,").length - 1, 1, "the bundle carries one ABI version line");
+  const other = src.replace("\n  version: 18,", "\n  version: 2,");
   const saved = globalThis.wpmu;
   globalThis.wpmu = makeHost().host;
   await assert.rejects(import("data:text/javascript," + encodeURIComponent(other)), (e) => e.name === "CairnError" && e.code === "ABI_MISMATCH" && e.reason === "abi_mismatch");

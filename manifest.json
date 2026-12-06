@@ -1,7 +1,7 @@
 {
   "id": "cairn",
   "version": "0.2.0",
-  "abi": 17,
+  "abi": 18,
   "requires": {
     "engine": ">=0.1.0-beta9"
   }

@@ -10,7 +10,7 @@ var raw = host.ui._raw;
 var abi = {
   // version: the ABI version this file implements. The library checks it at load against the
   // version it needs (src/version.ts, `abiVersion`). Bump it when any entry changes shape (docs/abi.md).
-  version: 17,
+  version: 18,
   wm: {
     // op(windowId, op, arg?): window operations (title, surface, dock, float, tab, close, ...).
     op: (...a) => raw.wm.op(...a),
@@ -54,7 +54,8 @@ var abi = {
       state: (...a) => raw.wm.theme.state(...a)
     }
   },
-  // anim: the host's animation. wpmu has none yet: available is false, and cairn degrades.
+  // anim: the host's animation, the engine's renderer animation at ui._raw.anim (engine ABI 18).
+  // available is false when the host has no such object, and cairn degrades.
   anim: {
     available: typeof raw.anim === "object" && raw.anim !== null,
     // tween(targetId, to, opts): start a tween; returns the host's animation id.
@@ -148,7 +149,7 @@ var CairnUnsupported = class extends CairnError {
 
 // src/version.ts
 var version = "0.2.0";
-var abiVersion = 17;
+var abiVersion = 18;
 var requiresEngine = ">=0.1.0-beta9";
 if (abi.version !== abiVersion) {
   throw new CairnError("ABI_MISMATCH", `cairn ${version} needs host ABI ${abiVersion}; the host provides ${String(abi.version)}`, "abi_mismatch");

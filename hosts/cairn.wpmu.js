@@ -13,7 +13,7 @@ const raw = host.ui._raw;
 export const abi = {
   // version: the ABI version this file implements. The library checks it at load against the
   // version it needs (src/version.ts, `abiVersion`). Bump it when any entry changes shape (docs/abi.md).
-  version: 17,
+  version: 18,
   wm: {
     // op(windowId, op, arg?): window operations (title, surface, dock, float, tab, close, ...).
     op: (...a) => raw.wm.op(...a),
@@ -57,7 +57,8 @@ export const abi = {
       state: (...a) => raw.wm.theme.state(...a),
     },
   },
-  // anim: the host's animation. wpmu has none yet: available is false, and cairn degrades.
+  // anim: the host's animation, the engine's renderer animation at ui._raw.anim (engine ABI 18).
+  // available is false when the host has no such object, and cairn degrades.
   anim: {
     available: typeof raw.anim === "object" && raw.anim !== null,
     // tween(targetId, to, opts): start a tween; returns the host's animation id.

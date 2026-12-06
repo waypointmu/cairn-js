@@ -22,7 +22,7 @@ changes shape; see docs/abi.md. The host's `abi.version` must equal it, or the l
 
 
 ```ts
-export const abiVersion = 17;
+export const abiVersion = 18;
 ```
 
 ## `requiresEngine`
