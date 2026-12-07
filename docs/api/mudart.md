@@ -50,6 +50,17 @@ to be had. Art is shipped compiled only; an older name ending `.svg` means the o
 export function compiledArt(src: unknown, read?: ArtRead): ArtDoc | undefined {
 ```
 
+## `ArtAnimation`
+
+*interface*
+
+An animation a script made; a key of only a time stands for the part's own value (the host works it out).
+
+
+```ts
+export interface ArtAnimation {
+```
+
 ## `ArtElement`
 
 *class*
@@ -240,6 +251,55 @@ Stops an animation, or with no `id` all of them; what it moved goes back to what
 
 ```ts
 stop(
+```
+
+### `ArtElement.define`
+
+Makes an animation of the drawing, in the form a compiled file declares them. `play`, `run` and `stop` take
+its id; one with the id of a declared animation takes its place. At most 64 per drawing, with the tweens
+and effects running, and 256 keys each.
+
+- `spec`: The animation.
+- Returns: Its id.
+- Throws: {CairnError} `BAD_ART` for what is not one, `LIMIT_EXCEEDED` beyond the limits.
+- **Degrades:** Reported once where the host takes no definitions.
+```js
+a.define({ id: "spin", target: "tag:fan", slot: "rotate", keys: [[0, 0], [800, 360]], loop: true });
+```
+
+```ts
+define(
+```
+
+### `ArtElement.undefine`
+
+Removes an animation made with `define`.
+
+
+```ts
+undefine(
+```
+
+### `ArtElement.run`
+
+Runs an animation and says when it is over: `play` as a handle, for `sequence` and `parallel`.
+
+
+```ts
+run(
+```
+
+### `ArtElement.target`
+
+A part of the drawing (a group's id, or `tag:<name>`) as something to animate: it takes `animate` and
+`effect` as an element does, and `cairn.anim.tween` and `cairn.anim.effect`.
+
+```js
+a.target("needle").animate({ rotate: 90 }, { ms: 600, ease: "outBack" });
+```
+
+```ts
+target(
 ```
 
 ### `ArtElement.show`

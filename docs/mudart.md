@@ -56,3 +56,10 @@ A standard effect on a part (`groupEffect`, a layout's `<animate>`) is an animat
 keys as cairn-lua. When cairn can get the drawing's text (`opts.read`, a drawing given as text, or the host's
 `abi.read`) it adds the animation to it and the host runs it. Otherwise cairn sets the opacity from a timer, ten
 times a second.
+
+## Terminals and scripted animation
+
+A terminal host (`abi.cells`) gets a drawing's character grids (`cells`), and a package-drawn widget carries its
+fallback inside for when none fits. `art.target(ref).animate(to, opts)`, `cairn.anim.tween` and `effect`,
+`art.define(spec)`, `art.run(id)`, `art.stop(id)` and `cairn.anim.sequence` / `parallel` (handles, or functions
+that start when their turn comes) work as in cairn-lua; see its `docs/mudart.md`.

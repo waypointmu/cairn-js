@@ -35,6 +35,17 @@ Options for a standard effect.
 export interface EffectOptions {
 ```
 
+## `ArtTargetLike`
+
+*interface*
+
+A part of a compiled drawing (`art.target(ref)`): the drawing moves it. @internal
+
+
+```ts
+export interface ArtTargetLike {
+```
+
 ## `Tweenable`
 
 *interface*
@@ -170,31 +181,58 @@ Plays one of the six standard effects on a node until it is stopped, or for `ms`
 export function effect(target: Tweenable, name: string, opts: EffectOptions = {}): AnimHandle {
 ```
 
+## `AnimStep`
+
+*type*
+
+A step of `sequence` or `parallel`: a handle, or a function that starts something and returns its handle.
+
+
+```ts
+export type AnimStep = AnimHandle | (() => AnimHandle | void);
+```
+
 ## `sequence`
 
 *function*
 
-Returns a handle that finishes when every given handle has finished, one after another in
-the order given.
+Returns a handle that finishes when every given step has finished, one after another in
+the order given. A step that is a function is called when its turn comes. Stopping the sequence stops the
+step that runs and starts no more.
 
-- `handles`: The handles, in order.
+- `steps`: The handles or functions, in order.
 - Returns: The combined handle.
 
 ```ts
-export function sequence(...handles: AnimHandle[]): AnimHandle {
+export function sequence(...steps: AnimStep[]): AnimHandle {
 ```
 
 ## `parallel`
 
 *function*
 
-Returns a handle that finishes when every given handle has finished.
+Returns a handle that finishes when every given handle has finished. Stopping it stops them all.
 
-- `handles`: The handles.
+- `steps`: The handles, or functions that start something and return its handle.
 - Returns: The combined handle.
 
 ```ts
-export function parallel(...handles: AnimHandle[]): AnimHandle {
+export function parallel(...steps: AnimStep[]): AnimHandle {
+```
+
+## `play`
+
+*function*
+
+Runs one of a compiled drawing's animations, declared or defined, as a handle: the same as `art.run(id, opts)`.
+
+- `art`: The drawing.
+- `id`: The animation.
+- `opts`: `onDone`.
+- Returns: Done when it has played through; one that repeats is done when stopped.
+
+```ts
+export function play(art: { _run(id: string, h: AnimHandle): void }, id: string, opts: { onDone?: (h: AnimHandle) => void } = {}): AnimHandle {
 ```
 
 ## `ease`
@@ -257,5 +295,5 @@ Animation as a namespace: `cairn.anim.tween(...)`, the same names in JavaScript 
 
 
 ```ts
-export const anim = { tween, effect, sequence, parallel, ease, stop, pause, resume, EFFECTS };
+export const anim = { tween, effect, play, sequence, parallel, ease, stop, pause, resume, EFFECTS };
 ```

@@ -644,6 +644,16 @@ export class Layout {
       }
     }
     this._byId.set(rootId, this.root);
+    // WaypointMU draws a tone in the colour of its theme: the layout's own colours for the tones are given to
+    // its subtree, so that a toned button is the colour the design names.
+    if ((abi as any).strictProps) {
+      const tones: Record<string, string> = {};
+      for (const name of ["color.accent", "color.ok", "color.warn", "color.alert"]) {
+        const v = (spec.tokens as any)?.[name];
+        if (typeof v === "string") tones[name] = v;
+      }
+      if (Object.keys(tones).length) this.root.set({ style: tones });
+    }
     this._wireArt();
     live.add(this);
     this.refresh();
@@ -794,14 +804,26 @@ export class Layout {
       if (!this._artDocs.has(def.art)) this._artDocs.set(def.art, compiledArt(def.art, this._opts.read));
       doc = this._artDocs.get(def.art);
     }
+    let art: Element | null = null;
+    let own = id;
     if (def && (nativeArt() || doc)) {
       // A package-drawn widget is an art element; its props are read by the layout (DefInstance), not sent to the host.
-      el = this._buildDefInstance(def, n, { id, ...(props.layout ? { layout: props.layout } : {}), ...(props.visible === false ? { visible: false } : {}) }, doc);
+      art = this._buildDefInstance(def, n, { id, ...(props.layout ? { layout: props.layout } : {}), ...(props.visible === false ? { visible: false } : {}) }, doc);
+    }
+    // In a terminal the fallback widget is made too, inside the drawing: the host draws it when no grid fits.
+    const both = art !== null && doc !== undefined && !(abi as any).canvas;
+    if (art && !both) {
+      el = art;
       for (let i = binds.length - 1; i >= 0; i--) if (binds[i][0] !== "visible") binds.splice(i, 1);
       follows.length = 0;
     } else {
+      if (both) {
+        own = `${id}:fallback`;
+        props.id = own;
+        delete props.layout;
+      }
       const names = def ? fallbackNames(def.fallback) : [n.w, ...fallback];
-      if (def) reportDegraded("widget", def.id, "unsupported_widget");
+      if (def && !both) reportDegraded("widget", def.id, "unsupported_widget");
       let w = names.find((x) => MAKERS[x]);
       const children = n.children || [];
       // An unknown widget that holds others is a column of them, where the host would refuse them in a label.
@@ -816,13 +838,13 @@ export class Layout {
       if ((abi as any).strictProps && children.length > 0 && !(w && CONTAINERS.has(w))) note("CHILDREN_DROPPED", n.w);
       if (!w) {
         reportDegraded("widget", n.w, "unsupported_widget");
-        const own: Record<string, any> = { id };
-        for (const p of def?.props || []) if ((p.name === "text" || p.name === "label") && p.default !== undefined) own.text ??= p.default;
-        if (typeof raw.label === "string") own.text = raw.label;
-        else if (typeof raw.text === "string") own.text = raw.text;
-        [binds, follows] = standIn(n, undefined, "label", own, binds, follows);
-        own.text ??= n.w;
-        el = MAKERS.label(own, []);
+        const lp: Record<string, any> = { id: own };
+        for (const p of def?.props || []) if ((p.name === "text" || p.name === "label") && p.default !== undefined) lp.text ??= p.default;
+        if (typeof raw.label === "string") lp.text = raw.label;
+        else if (typeof raw.text === "string") lp.text = raw.text;
+        [binds, follows] = standIn(n, undefined, "label", lp, binds, follows);
+        lp.text ??= n.w;
+        el = MAKERS.label(lp, []);
       } else {
         if (w !== n.w && !def && !box) reportDegraded("widget", n.w, "unsupported_widget");
         if (CONTAINERS.has(w)) {
@@ -834,6 +856,18 @@ export class Layout {
         if (w === "slot") this._slots.push(el as Slot);
       }
       // children of a node that is not a container are dropped (the compiler only nests containers).
+    }
+    if (both) {
+      if (el) {
+        if ((abi as any).strictProps) el._as = n.w;
+        // what is bound feeds the fallback; only whether it shows is the drawing's. Its events reach the drawing.
+        for (const [k, v] of binds) if (k !== "visible") this._bindProp(el, own, k, v);
+        for (const [k, t] of follows) this._followToken(el, k, t);
+        (art as ArtElement).add(el);
+        binds = binds.filter(([k]) => k === "visible");
+        follows = [];
+      }
+      el = art;
     }
     if (!el) return null;
     if ((abi as any).strictProps) el._as = n.w;

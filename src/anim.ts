@@ -41,6 +41,12 @@ export interface EffectOptions {
   onDone?: (handle: AnimHandle) => void;
 }
 
+/** A part of a compiled drawing (`art.target(ref)`): the drawing moves it. @internal */
+export interface ArtTargetLike {
+  _artTween(to: Record<string, unknown>, opts: { ms: number; ease: string; delay?: number; loop?: number; yoyo?: boolean }, h: AnimHandle): void;
+  _artEffect(name: string, opts: EffectOptions, h: AnimHandle): void;
+}
+
 /** An element that can take a tween: a node, or an anchored group. */
 export interface Tweenable {
   /** The node's identifier. */
@@ -66,12 +72,15 @@ export class AnimHandle {
   /** The kind of animation: `"tween"`, `"effect"`, `"sequence"` or `"parallel"`. */
   readonly kind: string;
   /** @internal */ _hostId: string | null = null;
+  /** @internal What stops what is not a host animation. */ _stopper: ((opts: { finish?: boolean }) => void) | null = null;
   /** @internal The host call, held until the handle begins (see `_launch`). */
   _start: (() => void) | null = null;
   /** @internal True while a sequence has not yet reached this handle. */
   _held = false;
   /** @internal Jumps a handle that has not begun to its end state. */
   _jump: (() => void) | null = null;
+  /** @internal A stopped sequence starts nothing more. */
+  _halted = false;
   /** @internal A pause requested before the handle began. */
   _pausedEarly = false;
   private _listeners: Array<(h: AnimHandle) => void> = [];
@@ -103,6 +112,7 @@ export class AnimHandle {
   stop(opts: { finish?: boolean } = {}): void {
     if (this.done) return;
     if (this._hostId === null && this._start !== null && opts.finish && this._jump) this._jump();
+    if (this._stopper && this._start === null) this._stopper(opts);
     if (this._hostId !== null && abi.anim.available) abi.anim.stop(this._hostId, opts);
     this._start = null;
     this._finish();
@@ -218,8 +228,9 @@ function checkMs(ms: number, what: string): void {
  * Validates a tween's target properties, duration and easing.
  * @throws {CairnError} `UNSUPPORTED_PROPERTY`, `LIMIT_EXCEEDED` or `UNKNOWN_EASING`.
  */
-function checkTween(to: Record<string, unknown>, opts: TweenOptions): { ms: number; ease: string } {
-  for (const k of Object.keys(to || {})) {
+function checkTween(to: Record<string, unknown>, opts: TweenOptions, anySlot = false): { ms: number; ease: string } {
+  // A drawing's slots are free: any of them can be moved.
+  for (const k of anySlot ? [] : Object.keys(to || {})) {
     if (!ANIMATABLE.includes(k)) throw new CairnError("UNSUPPORTED_PROPERTY", `${k} is not an animatable property (section 3.2.17)`);
   }
   const ms = opts.ms ?? 200;
@@ -243,7 +254,20 @@ function checkTween(to: Record<string, unknown>, opts: TweenOptions): { ms: numb
  * anim.tween(el, { y: 410 }, { ms: 350, ease: "outBack" });
  */
 export function tween(target: Tweenable, to: Record<string, unknown>, opts: TweenOptions = {}): AnimHandle {
-  const { ms, ease } = checkTween(to, opts);
+  const part = (target as unknown as ArtTargetLike)._artTween ? (target as unknown as ArtTargetLike) : null;
+  const { ms, ease } = checkTween(to, opts, !!part);
+  if (part) {
+    if (reducedMotion()) {
+      target._tweenFallback(to);
+      return doneNow("tween");
+    }
+    const h = new AnimHandle("tween");
+    h._start = () => part._artTween(to, { ms, ease, delay: opts.delay, loop: opts.loop, yoyo: opts.yoyo }, h);
+    h._jump = () => target._tweenFallback(to);
+    if (opts.onDone) h.onDone(opts.onDone);
+    h._launch();
+    return h;
+  }
   if (!abi.anim.available) {
     degradedAnimation();
     target._tweenFallback(to);
@@ -285,6 +309,15 @@ export function tween(target: Tweenable, to: Record<string, unknown>, opts: Twee
 export function effect(target: Tweenable, name: string, opts: EffectOptions = {}): AnimHandle {
   if (!(EFFECTS as readonly string[]).includes(name)) throw new CairnError("UNKNOWN_EFFECT", `unknown effect: ${name}`);
   checkMs(opts.ms ?? 0, "effect");
+  const part = (target as unknown as ArtTargetLike)._artEffect ? (target as unknown as ArtTargetLike) : null;
+  if (part) {
+    if (reducedMotion()) return doneNow("effect");
+    const h = new AnimHandle("effect");
+    h._start = () => part._artEffect(name, opts, h);
+    if (opts.onDone) h.onDone(opts.onDone);
+    h._launch();
+    return h;
+  }
   if (!abi.anim.available) {
     degradedAnimation();
     return doneNow("effect");
@@ -307,21 +340,35 @@ export function effect(target: Tweenable, name: string, opts: EffectOptions = {}
   return h;
 }
 
+/** A step of `sequence` or `parallel`: a handle, or a function that starts something and returns its handle. */
+export type AnimStep = AnimHandle | (() => AnimHandle | void);
+
 /**
- * Returns a handle that finishes when every given handle has finished, one after another in
- * the order given.
+ * Returns a handle that finishes when every given step has finished, one after another in
+ * the order given. A step that is a function is called when its turn comes. Stopping the sequence stops the
+ * step that runs and starts no more.
  *
- * @param handles The handles, in order.
+ * @param steps The handles or functions, in order.
  * @returns The combined handle.
  */
-export function sequence(...handles: AnimHandle[]): AnimHandle {
+export function sequence(...steps: AnimStep[]): AnimHandle {
   const out = new AnimHandle("sequence");
   // Handles after the first start only when the one before them finishes or is stopped.
-  for (const h of handles.slice(1)) h._held = true;
+  for (const h of steps.slice(1)) if (typeof h !== "function") h._held = true;
+  let current: AnimHandle | void;
+  out._stopper = (opts) => {
+    const running = current;
+    current = undefined;
+    out._halted = true;
+    running?.stop(opts);
+  };
   const step = (i: number): void => {
-    if (out.done) return;
-    if (i >= handles.length) return out._finish();
-    const h = handles[i];
+    if (out.done || out._halted) return;
+    if (i >= steps.length) return out._finish();
+    const s = steps[i];
+    const h = typeof s === "function" ? s() : s;
+    if (!h) return step(i + 1);
+    current = h;
     h._held = false;
     h._begin();
     h.onDone(() => step(i + 1));
@@ -331,17 +378,35 @@ export function sequence(...handles: AnimHandle[]): AnimHandle {
 }
 
 /**
- * Returns a handle that finishes when every given handle has finished.
+ * Returns a handle that finishes when every given handle has finished. Stopping it stops them all.
  *
- * @param handles The handles.
+ * @param steps The handles, or functions that start something and return its handle.
  * @returns The combined handle.
  */
-export function parallel(...handles: AnimHandle[]): AnimHandle {
+export function parallel(...steps: AnimStep[]): AnimHandle {
+  const handles = steps.map((s) => (typeof s === "function" ? s() : s)).filter(Boolean) as AnimHandle[];
   const out = new AnimHandle("parallel");
+  out._stopper = (opts) => handles.forEach((h) => h.stop(opts));
   let left = handles.length;
   if (left === 0) out._finish();
   for (const h of handles) h.onDone(() => { if (--left === 0) out._finish(); });
   return out;
+}
+
+/**
+ * Runs one of a compiled drawing's animations, declared or defined, as a handle: the same as `art.run(id, opts)`.
+ *
+ * @param art The drawing.
+ * @param id The animation.
+ * @param opts `onDone`.
+ * @returns Done when it has played through; one that repeats is done when stopped.
+ */
+export function play(art: { _run(id: string, h: AnimHandle): void }, id: string, opts: { onDone?: (h: AnimHandle) => void } = {}): AnimHandle {
+  const h = new AnimHandle("animation");
+  if (opts.onDone) h.onDone(opts.onDone);
+  h._start = () => art._run(id, h);
+  h._launch();
+  return h;
 }
 
 /**
@@ -387,4 +452,4 @@ export function resume(handle: AnimHandle): void {
 /**
  * Animation as a namespace: `cairn.anim.tween(...)`, the same names in JavaScript and Lua.
  */
-export const anim = { tween, effect, sequence, parallel, ease, stop, pause, resume, EFFECTS };
+export const anim = { tween, effect, play, sequence, parallel, ease, stop, pause, resume, EFFECTS };

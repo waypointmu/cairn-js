@@ -108,6 +108,8 @@ export const abi = {
   // returns {viewBox, ids, tags, states, animations, fonts} (API version 20; a host with it reads compiled art 0.2
   // and runs its animations). Both optional.
   get canvas() { return typeof raw.canvas === "function" && raw.canvas() === true; },
+  // cells: a terminal whose engine draws a drawing's character art (a canvas given the frame's `cells`).
+  get cells() { return typeof raw.canvas === "function" && raw.canvas() !== true && typeof raw.mudart?.info === "function"; },
   mudart: raw.mudart ? {
     frame: (...a) => raw.mudart.frame(...a),
     ...(typeof raw.mudart.info === "function" ? { info: (...a) => raw.mudart.info(...a) } : {}),

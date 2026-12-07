@@ -10,7 +10,8 @@ import { Container, Element } from "./element";
 import { CairnError } from "./errors";
 import { abi } from "./host";
 import { note, reportDegraded } from "./report";
-import { EFFECTS, reducedMotion } from "./anim";
+import { AnimHandle, EFFECTS, EffectOptions, TweenOptions, effect as animEffect, play as animPlay, reducedMotion, tween as animTween } from "./anim";
+import { easeFn } from "./ease";
 
 declare function queueMicrotask(fn: () => void): void;
 
@@ -24,7 +25,7 @@ export type ArtRead = (path: string) => string;
  */
 export interface ArtDoc {
   source: string;
-  info?: { ids?: string[]; tags?: string[]; states?: string[]; animations?: { id: string; start?: string }[] };
+  info?: { ids?: string[]; tags?: string[]; states?: string[]; animations?: { id: string; start?: string; repeat?: boolean; duration?: number }[]; cells?: string[]; define?: boolean };
 }
 
 /** A copy of plain data. */
@@ -35,9 +36,14 @@ export function nativeArt(): boolean {
   return Boolean((abi as any).art?.available);
 }
 
-/** True when the host shows pictures and reads compiled art. */
+/** True when the host reads compiled art and shows it: as pictures, or as characters in a terminal. */
 function canDraw(): boolean {
-  return Boolean((abi as any).canvas && (abi as any).mudart);
+  return Boolean(((abi as any).canvas || (abi as any).cells) && (abi as any).mudart);
+}
+
+/** Whether this host can show a drawing that was read: a terminal needs the drawing's character art. */
+function showable(doc: ArtDoc): boolean {
+  return Boolean((abi as any).canvas || doc.info?.cells?.length);
 }
 
 /** Asks the host about a drawing; throws for what is not one. */
@@ -58,7 +64,8 @@ export function compiledArt(src: unknown, read?: ArtRead): ArtDoc | undefined {
   const path = src.replace(/\.svg$/, ".mudart");
   if (!path.endsWith(".mudart")) return undefined;
   try {
-    return readArt(read ? read(path) : path);
+    const doc = readArt(read ? read(path) : path);
+    return showable(doc) ? doc : undefined;
   } catch (e) {
     abi.log("error", `cairn: ${path}: ${String((e as any)?.message ?? e)}`);
     return undefined;
@@ -80,6 +87,27 @@ const EFFECT_KEYS: Record<string, number[][]> = {
 };
 
 interface Effect { target: string; keys: number[][]; at: number }
+
+/** An animation a script made; a key of only a time stands for the part's own value (the host works it out). */
+export interface ArtAnimation {
+  id: string;
+  /** A part, or `tag:<name>`. */
+  target: string;
+  slot: string;
+  keys: [number, unknown?][];
+  ease?: string;
+  /** Run for ever. */
+  loop?: boolean;
+  repeat?: boolean;
+  /** `"load"` starts it now, `"click"` when its target is clicked. */
+  start?: "script" | "load" | "click";
+}
+
+const MAX_DEFINED = 64;
+const MAX_DEFINED_KEYS = 256;
+const MAX_LOOPS = 50;
+
+interface Tween { ref: string; slot: string; to?: unknown; waiter: () => void }
 
 /** The value of repeating keys at `ms`. */
 function sample(keys: number[][], ms: number): number {
@@ -137,6 +165,10 @@ export class ArtElement extends Container {
   private _read?: ArtRead;
   private _clock: any = null;
   private _wasMounted = false;
+  private _own = new Map<string, ArtAnimation>(); // animations the script defined, kept until `undefine`
+  private _tweens = new Map<string, Tween>(); // the tween of each moving slot, by its id
+  private _made = new Map<string, ArtAnimation>(); // the keys of those tweens
+  private _waiting = new Map<string, AnimHandle[]>(); // animation id to the handles that finish with it
 
   /**
    * @param props `src` (the drawing's path in the package), `alt`, `read` (reads the file, instead of the host)
@@ -145,7 +177,7 @@ export class ArtElement extends Container {
   constructor(props: Record<string, any> = {}) {
     const { src, doc: given, read, ...rest } = props;
     const native = nativeArt();
-    const doc: ArtDoc | undefined = !native && canDraw() ? given || compiledArt(src, read) : undefined;
+    const doc: ArtDoc | undefined = !native && canDraw() ? (given ? (showable(given) ? given : undefined) : compiledArt(src, read)) : undefined;
     // The engine refuses a whole window for an `alt` on a stack.
     if (!native && !doc && (abi as any).strictProps) delete (rest as any).alt;
     super("art", native ? "art" : doc ? "canvas" : "stack", native && src !== undefined ? { ...rest, src } : rest);
@@ -180,6 +212,8 @@ export class ArtElement extends Container {
       for (const e of this._effects.values()) parts[e.target] = { ...parts[e.target], opacity: Math.round(sample(e.keys, e.at) * 1000) / 1000 };
       state.parts = parts;
     }
+    const made = [...this._own.values(), ...this._made.values()];
+    if (made.length) state.define = made.map((a) => ({ id: a.id, target: a.target, slot: a.slot, keys: a.keys, ease: a.ease, repeat: !!(a.loop || a.repeat), start: a.start }));
     let frame: any;
     try {
       frame = (abi as any).mudart.frame(source, state);
@@ -191,6 +225,12 @@ export class ArtElement extends Container {
     for (const what of frame.skipped || []) reportDegraded("feature", `art ${what}`, "not_implemented");
     this._playOn = new Map();
     for (const h of frame.hits || []) if (h.play) this._playOn.set(`${h.ref}\0${h.key}`, h.play);
+    if (!(abi as any).canvas) {
+      // A terminal: the character grids, and where the parts are for the widgets anchored to them. With no
+      // grid (a change characters cannot show) or none that fits, the children are drawn instead.
+      this.set({ viewBox: frame.viewBox, boxes: frame.boxes, cells: frame.cells || [] });
+      return;
+    }
     // The fonts go with the first drawing only.
     const fonts = !this._fonts && frame.fonts?.length ? { fonts: frame.fonts } : {};
     if (frame.fonts?.length) this._fonts = true;
@@ -385,6 +425,8 @@ export class ArtElement extends Container {
   /** Removes the drawing, and stops its effects. */
   dispose(): void {
     this._stopClock();
+    this._waiting.clear(); // what is still timed finds nothing to do
+    this._tweens.clear();
     super.dispose();
   }
 
@@ -471,7 +513,7 @@ export class ArtElement extends Container {
       reportDegraded("feature", "art animation", "not_implemented");
       return stop;
     }
-    if (!info.animations?.some((a) => a.id === id)) {
+    if (!this._own.has(id) && !this._made.has(id) && !info.animations?.some((a) => a.id === id)) {
       abi.log("warn", `cairn: the drawing has no animation ${id}`);
       return stop;
     }
@@ -507,8 +549,207 @@ export class ArtElement extends Container {
       this._playing = left;
       changed = true;
     }
+    for (const name of [...this._made.keys()]) {
+      if (id === undefined || id === name) {
+        this._made.delete(name);
+        this._tweens.delete(name);
+        changed = true;
+      }
+    }
     if (changed) this._redraw();
+    for (const name of [...this._waiting.keys()]) {
+      if (id === undefined || id === name) {
+        const handles = this._waiting.get(name)!;
+        this._waiting.delete(name);
+        for (const h of handles) h._finish();
+      }
+    }
     return this;
+  }
+
+  /**
+   * Makes an animation of the drawing, in the form a compiled file declares them. `play`, `run` and `stop` take
+   * its id; one with the id of a declared animation takes its place. At most 64 per drawing, with the tweens
+   * and effects running, and 256 keys each.
+   *
+   * @param spec The animation.
+   * @returns Its id.
+   * @throws {CairnError} `BAD_ART` for what is not one, `LIMIT_EXCEEDED` beyond the limits.
+   * @degrades Reported once where the host takes no definitions.
+   * @example a.define({ id: "spin", target: "tag:fan", slot: "rotate", keys: [[0, 0], [800, 360]], loop: true });
+   */
+  define(spec: ArtAnimation): string {
+    const bad = (why: string): never => {
+      throw new CairnError("BAD_ART", `animation: ${why}`);
+    };
+    if (!spec || typeof spec.id !== "string" || !spec.id) bad("it needs an id");
+    if (typeof spec.target !== "string" || typeof spec.slot !== "string" || !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(spec.slot)) bad("it needs a target and a slot");
+    if (!Array.isArray(spec.keys) || !spec.keys.length) bad("it needs keys");
+    if (spec.keys.length > MAX_DEFINED_KEYS) throw new CairnError("LIMIT_EXCEEDED", "more than 256 keys");
+    let last = 0;
+    const keys = spec.keys.map((k, i): [number, unknown?] => {
+      const t = Array.isArray(k) ? k[0] : NaN;
+      const v = Array.isArray(k) ? k[1] : null;
+      if (!(typeof t === "number" && t >= last && t <= 3600000) || !(v === undefined || ["number", "string", "boolean"].includes(typeof v))) bad(`key ${i} is not [milliseconds, value] in time order`);
+      last = t;
+      return v === undefined ? [t] : [t, v];
+    });
+    if (spec.ease !== undefined) easeFn(spec.ease);
+    if (!this._takes()) {
+      reportDegraded("feature", "art animation", "not_implemented");
+      return spec.id;
+    }
+    if (!this._own.has(spec.id)) this._room();
+    this._own.set(spec.id, { id: spec.id, target: spec.target, slot: spec.slot, keys, ease: spec.ease, loop: !!(spec.loop || spec.repeat), start: spec.start });
+    if (spec.start === "load") this.play(spec.id);
+    else this._redraw();
+    return spec.id;
+  }
+
+  /** Removes an animation made with `define`. */
+  undefine(id: string): this {
+    if (this._own.has(id)) {
+      this.stop(id);
+      this._own.delete(id);
+      this._redraw();
+    }
+    return this;
+  }
+
+  private _takes(): boolean {
+    return this.compiled && this._doc?.info?.define === true;
+  }
+
+  private _room(): void {
+    if (this._own.size + this._made.size + this._effects.size >= MAX_DEFINED) throw new CairnError("LIMIT_EXCEEDED", "more than 64 animations on one drawing");
+  }
+
+  /** Plays `id` and finishes `h` when it has played through (a repeating one: when stopped). @internal */
+  _run(id: string, h: AnimHandle): void {
+    const own = this._own.get(id);
+    const declared = this._doc?.info?.animations?.find((a) => a.id === id);
+    this.play(id);
+    if (!own && !declared) return h._finish();
+    const list = this._waiting.get(id) || [];
+    list.push(h);
+    this._waiting.set(id, list);
+    h._stopper = () => {
+      this.stop(id);
+    };
+    if (own ? own.loop : declared!.repeat) return;
+    const ms = own ? own.keys[own.keys.length - 1][0] : declared!.duration || 0;
+    abi.timer.after(ms, () => {
+      const waiting = this._waiting.get(id);
+      const i = waiting ? waiting.indexOf(h) : -1;
+      if (i >= 0) {
+        waiting!.splice(i, 1);
+        h._finish();
+      }
+    });
+  }
+
+  /** Runs an animation and says when it is over: `play` as a handle, for `sequence` and `parallel`. */
+  run(id: string, opts: { onDone?: (h: AnimHandle) => void } = {}): AnimHandle {
+    return animPlay(this, id, opts);
+  }
+
+  /**
+   * A part of the drawing (a group's id, or `tag:<name>`) as something to animate: it takes `animate` and
+   * `effect` as an element does, and `cairn.anim.tween` and `cairn.anim.effect`.
+   *
+   * @example a.target("needle").animate({ rotate: 90 }, { ms: 600, ease: "outBack" });
+   */
+  target(ref: string) {
+    const art = this;
+    const t = {
+      ref,
+      id: `${art.id}/${ref}`,
+      animate: (to: Record<string, unknown>, opts: TweenOptions = {}): AnimHandle => animTween(t, to, opts),
+      effect: (name: string, opts: EffectOptions = {}): AnimHandle => animEffect(t, name, opts),
+      _artTween: (to: Record<string, unknown>, opts: TweenOptions, h: AnimHandle): void => art._tween(ref, to, opts, h),
+      _artEffect: (name: string, opts: EffectOptions, h: AnimHandle): void => {
+        const stop = art.groupEffect(ref, name, opts);
+        h._stopper = () => stop();
+        if (!art.compiled && !art.native) return h._finish();
+        if (opts.ms) abi.timer.after(opts.ms, () => h.stop());
+      },
+      _tweenFallback: (to: Record<string, unknown>): void => {
+        art.part(ref, to);
+      },
+    };
+    return t;
+  }
+
+  /**
+   * A tween of a part: each slot an animation from where it is to its new value, run by the host. One timer ends
+   * it and leaves the part there.
+   * @internal
+   */
+  _tween(ref: string, to: Record<string, unknown>, opts: TweenOptions, h: AnimHandle): void {
+    const ms = opts.ms ?? 200;
+    const delay = Math.max(0, Math.min(60000, Number(opts.delay) || 0));
+    const loop = Math.floor(Number(opts.loop) || 0);
+    if (loop > MAX_LOOPS) throw new CairnError("LIMIT_EXCEEDED", "tween loop is at most 50, or -1 for ever");
+    if (!this._takes()) {
+      if (this.compiled) reportDegraded("feature", "art animation", "not_implemented");
+      this.part(ref, to);
+      return h._finish();
+    }
+    const info = this._doc!.info!;
+    if (!(ref.startsWith("tag:") ? info.tags?.includes(ref.slice(4)) : info.ids?.includes(ref))) {
+      note("EFFECT_NO_TARGET", ref);
+      return h._finish();
+    }
+    const slots = Object.keys(to).sort();
+    let left = slots.length;
+    const waiter = () => {
+      if (--left === 0) h._finish();
+    };
+    const mine: string[] = [];
+    let total = 0;
+    for (const slot of slots) {
+      const id = `cairn-tween:${ref}:${slot}`;
+      // Replaced: the part is left where it was going, and the next one starts from there.
+      const old = this._tweens.get(id);
+      if (old) {
+        if (old.to !== undefined) this.part(old.ref, { [old.slot]: old.to });
+        this.stop(id);
+      }
+      this._room();
+      const keys: [number, unknown?][] = [[0]];
+      let t = delay;
+      if (t > 0) keys.push([t]);
+      const passes = loop < 0 ? (opts.yoyo ? 2 : 1) : loop + 1;
+      let there = false;
+      for (let pass = 1; pass <= passes; pass++) {
+        const back = !!opts.yoyo && pass % 2 === 0;
+        if (pass > 1 && !opts.yoyo) keys.push([t]);
+        t += ms;
+        keys.push(back ? [t] : [t, to[slot]]);
+        there = !back;
+      }
+      total = t;
+      this._made.set(id, { id, target: ref, slot, keys, ease: opts.ease, loop: loop < 0 });
+      this._tweens.set(id, { ref, slot, to: there ? to[slot] : undefined, waiter });
+      this._waiting.set(id, [{ _finish: waiter } as unknown as AnimHandle]);
+      mine.push(id);
+      this.play(id);
+    }
+    const running = (id: string) => this._tweens.get(id)?.waiter === waiter;
+    h._stopper = (s) => {
+      if (s?.finish) this.part(ref, to);
+      for (const id of mine) if (running(id)) this.stop(id);
+    };
+    if (loop >= 0) {
+      abi.timer.after(total, () => {
+        for (const id of mine) {
+          if (!running(id)) continue;
+          const tw = this._tweens.get(id)!;
+          if (tw.to !== undefined) this.part(tw.ref, { [tw.slot]: tw.to });
+          this.stop(id);
+        }
+      });
+    }
   }
 
   /** Adds the drawing to a container. */
