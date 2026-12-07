@@ -3,7 +3,7 @@
 // and must produce the same log.
 //
 // A vector: { name, layout: <CLayout>, host?: {art, anim, expr: [function names of the host's expression language;
-//   absent = the base set min max round floor ceil abs pct str upper lower len]}, data?: {pkg: doc}, fns?: {name: rule}, defs?: [WidgetDef],
+//   absent = the base set min max round floor ceil abs pct str upper lower len], strict: a host that refuses what a widget lacks}, data?: {pkg: doc}, fns?: {name: rule}, defs?: [WidgetDef],
 //   views?: {name: {layout, fns?}}, recolour?, steps: [...], expect: [...] }
 // Steps: {data:{pkg:doc}} (wire data changes, then refresh) | {ui:{path:value}} | {publish:{pkg:doc}} |
 //   {event:{node,name,value}} (a host event to a node id) | {hit:{node,ref,x?,y?,key?,repeat?,value?}} |
@@ -94,7 +94,7 @@ export async function runVector(v, bundle) {
     stop: (id) => put("anim.stop", { id }),
   };
   // a host without the canvas query and without a reader of compiled art
-  const raw = new Proxy(rawBase, { get: (t, k) => (k === "canvas" || k === "mudart" ? undefined : k === "anim" && v.host?.anim ? rawAnim : k === "expr" && v.host?.expr ? { functions: v.host.expr } : t[k]) });
+  const raw = new Proxy(rawBase, { get: (t, k) => (k === "canvas" ? (v.host?.strict ? () => false : undefined) : k === "mudart" ? undefined : k === "anim" && v.host?.anim ? rawAnim : k === "expr" && v.host?.expr ? { functions: v.host.expr } : t[k]) });
   const ui = { _raw: raw, el: { bind() {}, set: (name, props) => put("el.set", { name, props }) } };
   if (v.host?.art) {
     ui.art = {

@@ -18,5 +18,28 @@ export function reportDegraded(kind: "widget" | "feature", name: string, reason:
   const key = `${kind} ${name} ${reason}`;
   if (sent.has(key)) return;
   sent.add(key);
-  abi.gmcp.supportReport("", [{ kind, name, reason }]);
+  // The report is advisory: a client that refuses it must not stop a window.
+  try {
+    abi.gmcp.supportReport("", [{ kind, name, reason }]);
+  } catch {
+    // nothing to do
+  }
+}
+
+const noted = new Set<string>();
+
+/**
+ * Reports something left out, under a stable code (docs/layout.md): a support report item named
+ * `"<CODE> <subject>"` and a line in the log, each once.
+ *
+ * @param code The code, such as `PROP_DROPPED`.
+ * @param subject What it is about, such as `label.note`.
+ * @internal
+ */
+export function note(code: string, subject: string): void {
+  const name = `${code} ${subject}`;
+  if (noted.has(name)) return;
+  noted.add(name);
+  abi.log("warn", `cairn.layout: ${name}`);
+  reportDegraded("feature", name, "not_implemented");
 }

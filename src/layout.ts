@@ -6,11 +6,12 @@
 import { Frame, Grid, Stack, Tabs } from "./containers";
 import { Handler, UIEvent, dispatchEvent } from "./core";
 import { Computed, data as dataApi } from "./data";
-import { Container, Element } from "./element";
+import { Container, Element, nextSeq } from "./element";
 import { CairnError } from "./errors";
 import { ArtDoc, ArtElement, ArtRead, compiledArt, nativeArt } from "./mudart";
 import { abi } from "./host";
-import { reportDegraded } from "./report";
+import { note, reportDegraded } from "./report";
+import { EFFECTS } from "./anim";
 import {
   Band, Bar, Button, Console, Editor, Elbow, Gauge, Graph, Image, Input, Joystick, Label, Lights, List, Log, Radar, Scene, Slider, Table, Textport, Toggle, Tree, Viewscreen,
 } from "./widgets";
@@ -308,7 +309,8 @@ export function palette(spec: NonNullable<CLayout["palettes"]>, tokens: Record<s
 export { ArtElement };
 
 /** The attributes a part takes (version 1). */
-export const PART_ATTRS = ["fill", "stroke", "opacity", "text", "x", "y", "rotate", "scale", "visible", "width", "height"];
+export const PART_ATTRS = ["fill", "stroke", "opacity", "text", "x", "y", "rotate", "scale", "scaleX", "scaleY", "skewX", "skewY",
+  "visible", "width", "height"];
 
 /**
  * Makes an art element.
@@ -460,7 +462,7 @@ const names = (s: string): Set<string> => new Set(s.split(" ").filter(Boolean));
 const LABEL = "text image align hover click";
 const GAUGE = "value max text orientation vertical gradient fill";
 const ROWS = "rows items columns selectable sort";
-const CONSOLE = "lines wrap max font follow scrollback";
+const CONSOLE = "lines wrap max font follow scrollback rows kinds";
 const TAKES: Record<string, Set<string>> = {
   label: names(LABEL), button: names("text enabled hold_ms key state"), gauge: names(GAUGE), bar: names(GAUGE + " min"),
   list: names(ROWS), table: names(ROWS), tree: names("nodes items expanded"), input: names("value placeholder secret"),
@@ -470,16 +472,14 @@ const TAKES: Record<string, Set<string>> = {
   joystick: names(""), lights: names("names"),
 };
 const BINDABLE: Record<string, Set<string>> = {
-  graph: names(LABEL), joystick: names(LABEL), lights: names(LABEL), slider: names(""), toggle: names("text enabled"),
+  graph: names("value"), joystick: names(LABEL), lights: names(LABEL), slider: names("value"), toggle: names("text value enabled"),
 };
 const ANY = names("label tone tip live a11y visible");
 const KEPT = names("id layout role");
 
-function degradedProp(widget: string, w: string, prop: string, how: string): void {
-  if (!(abi as any).strictProps) return;
-  reportDegraded("feature", `${widget} ${prop}`, "not_implemented");
-  abi.log("warn", `cairn.layout: ${widget} is drawn as a ${w}, which has no ${prop}: ${how}`);
-}
+// Widgets cairn makes of other widgets: what they cannot take is reported here, since it never reaches the host.
+const COMPOSITE = names("graph slider joystick lights toggle");
+const CONTAINERS = names("vbox hbox stack grid tabs frame");
 
 /**
  * Fits the props, bindings and followed tokens of node `n` to the widget `w` that stands in for it. `def` gives
@@ -502,10 +502,7 @@ function standIn(n: CNode, def: WidgetDef | undefined, w: string, props: Record<
     else if (!defaults.has("text")) from = defaults.has("value") ? "value" : defaults.has("label") ? "label" : undefined;
     if (from) {
       if (props[from] !== undefined) props.text = props[from];
-      if (from === "value") {
-        delete props.value;
-        if (raw.value !== undefined) degradedProp(n.w, w, from, "shown as its text");
-      }
+      if (from === "value") delete props.value;
       for (const list of [binds, follows] as [string, any][][]) {
         for (let i = list.length - 1; i >= 0; i--) {
           if (list[i][0] !== from) continue;
@@ -530,7 +527,7 @@ function standIn(n: CNode, def: WidgetDef | undefined, w: string, props: Record<
     return false;
   });
   const kept: [[string, CValue][], [string, string][]] = [fit(binds), fit(follows)];
-  for (const k of [...gone].sort()) degradedProp(n.w, w, k, "left out");
+  for (const k of [...gone].sort()) note("PROP_DROPPED", `${n.w}.${k}`);
   return kept;
 }
 
@@ -588,6 +585,7 @@ export class Layout {
   private _fnNodes = new Set<string>();
   private _fnLast = new Map<string, string>();
   private _tplNodes = new Map<string, any>();
+  private _ids = new Set<string>();
   private _palette: Palette | null = null;
   private _artEl: ArtElement | null = null;
   private _instances: DefInstance[] = [];
@@ -606,12 +604,13 @@ export class Layout {
 
   /** @internal Use `layout.load`. */
   constructor(spec: CLayout, opts: LayoutOptions) {
-    if (!spec || spec.kind !== "layout" || !Array.isArray(spec.screens) || spec.screens.length === 0) {
+    if (!spec || spec.kind !== "layout" || !Array.isArray(spec.screens) || (spec.screens.length === 0 && !(abi as any).strictProps)) {
       throw new CairnError("BAD_LAYOUT", "cairn.layout.load needs a compiled layout with at least one screen");
     }
     this._spec = spec;
     this._opts = opts;
-    this.id = spec.id;
+    this.id = spec.id || `layout${nextSeq()}`;
+    if (!spec.id) note("LAYOUT_NO_ID", "layout");
     for (const p of spec.local || []) this._local.add(p);
     this._local.add("UI");
     this._local.add("Nav");
@@ -623,11 +622,13 @@ export class Layout {
       this._palette = new Palette(spec.palettes, spec.tokens || {});
       if (opts.recolour) this._palette.recolour = opts.recolour;
     }
-    const screen = spec.screens[0];
+    const screen = spec.screens[0] || { id: "", root: [] };
+    if (!spec.screens[0]) note("LAYOUT_NO_SCREEN", this.id);
     screen.root = screen.root || []; // older compiled forms wrote an empty root as null
-    const rootId = `${spec.id}`;
+    const rootId = this.id;
+    this._ids.add(rootId);
     if (spec.art) {
-      const a = new ArtElement({ id: rootId, src: spec.art, alt: spec.id, read: opts.read });
+      const a = new ArtElement({ id: rootId, src: spec.art, alt: this.id, read: opts.read });
       this._artEl = a;
       this.root = a;
       for (let i = 0; i < screen.root.length; i++) {
@@ -716,8 +717,13 @@ export class Layout {
   }
 
   private _build(n: CNode, path: string, parentDir: "row" | "col", onArt: boolean): Element | null {
-    const id = this._nid(n, path);
-    const props: Record<string, any> = { id };
+    let id = this._nid(n, path);
+    if ((abi as any).strictProps && this._ids.has(id)) {
+      note("DUPLICATE_ID", id);
+      id = `${id}~${path}`;
+    }
+    this._ids.add(id);
+    let props: Record<string, any> = { id };
     const layout: Record<string, any> = {};
     let binds: [string, CValue][] = [];
     let follows: [string, string][] = [];
@@ -766,6 +772,15 @@ export class Layout {
       const v = raw["show-if"] as any;
       if (v.bind || v.tpl || v.fn !== undefined) binds.push(["visible", v]);
     }
+    // WaypointMU has no property a bound `show-if` could bind: there `refresh` shows and hides the node.
+    let shows: CValue | undefined;
+    if ((abi as any).strictProps) {
+      if (isBound(raw["show-if"])) {
+        shows = raw["show-if"];
+        binds = binds.filter(([k]) => k !== "show-if" && k !== "visible");
+      }
+      for (const list of [binds, follows] as [string, any][][]) for (const b of list) if (b[0] === "style") b[0] = "role";
+    }
     if (n.anchor) layout.anchor = n.anchor;
     if (Object.keys(layout).length) props.layout = layout;
     if (n.columns) props.columns = n.columns.map((c) => ({ ...c }));
@@ -787,7 +802,18 @@ export class Layout {
     } else {
       const names = def ? fallbackNames(def.fallback) : [n.w, ...fallback];
       if (def) reportDegraded("widget", def.id, "unsupported_widget");
-      const w = names.find((x) => MAKERS[x]);
+      let w = names.find((x) => MAKERS[x]);
+      const children = n.children || [];
+      // An unknown widget that holds others is a column of them, where the host would refuse them in a label.
+      const box = !w && Boolean((abi as any).strictProps) && children.length > 0;
+      if (box) {
+        reportDegraded("widget", n.w, "unsupported_widget");
+        w = "vbox";
+        props = { id, ...(props.layout ? { layout: props.layout } : {}), ...(props.visible === false ? { visible: false } : {}) };
+        binds = [];
+        follows = [];
+      }
+      if ((abi as any).strictProps && children.length > 0 && !(w && CONTAINERS.has(w))) note("CHILDREN_DROPPED", n.w);
       if (!w) {
         reportDegraded("widget", n.w, "unsupported_widget");
         const own: Record<string, any> = { id };
@@ -798,29 +824,51 @@ export class Layout {
         own.text ??= n.w;
         el = MAKERS.label(own, []);
       } else {
-        if (w !== n.w && !def) reportDegraded("widget", n.w, "unsupported_widget");
-        if (w === "vbox" || w === "hbox" || w === "stack" || w === "grid" || w === "tabs" || w === "frame") {
+        if (w !== n.w && !def && !box) reportDegraded("widget", n.w, "unsupported_widget");
+        if (CONTAINERS.has(w)) {
           const d = w === "hbox" ? "row" : "col";
           kids = (n.children || []).map((c, i) => this._build(c, `${path}.${i}`, d, onArt)).filter(Boolean) as Element[];
         }
-        if (def || w !== n.w) [binds, follows] = standIn(n, def, w, props, binds, follows);
-        el = MAKERS[w](props, kids);
+        if (!box && (def || w !== n.w || ((abi as any).strictProps && COMPOSITE.has(w)))) [binds, follows] = standIn(n, def, w, props, binds, follows);
+        el = this._make(n, w, props, kids, binds);
         if (w === "slot") this._slots.push(el as Slot);
       }
       // children of a node that is not a container are dropped (the compiler only nests containers).
     }
     if (!el) return null;
-    // WaypointMU has no property a bound `show-if` could bind: there `refresh` shows and hides the node.
-    const showIf = raw["show-if"];
-    if ((abi as any).strictProps && isBound(showIf)) {
-      binds = binds.filter(([k]) => k !== "show-if" && k !== "visible");
-      this._shows.push({ el, when: showIf });
-    }
+    if ((abi as any).strictProps) el._as = n.w;
+    if (shows !== undefined) this._shows.push({ el, when: shows });
     this._byId.set(id, el);
     for (const [k, v] of binds) this._bindProp(el, id, k, v);
     for (const [k, t] of follows) this._followToken(el, k, t);
     if (n.on && n.on.length) this._wireActions(el, n.on);
     return el;
+  }
+
+  /**
+   * Makes the widget `w` for node `n`. On a strict host what cairn itself would refuse is left out, and a widget
+   * that still cannot be made is a label.
+   */
+  private _make(n: CNode, w: string, props: Record<string, any>, kids: Element[], binds: [string, CValue][]): Element {
+    if (!(abi as any).strictProps) return MAKERS[w](props, kids);
+    if ((w === "gauge" || w === "bar") && props.orientation !== undefined && props.orientation !== "horizontal" && props.orientation !== "vertical") {
+      note("VALUE_DROPPED", `${n.w}.orientation`);
+      delete props.orientation;
+    }
+    // GMCP+ 3.2.4 gives a log its rows; the host has a widget for that, and its console has none.
+    if ((w === "log" || w === "console") && (props.rows !== undefined || binds.some(([k]) => k === "rows"))) {
+      const el = new Element("log", "log", { id: props.id });
+      el._as = n.w;
+      const { id: _id, ...rest } = props;
+      return el.set(rest);
+    }
+    try {
+      return MAKERS[w](props, kids);
+    } catch (e) {
+      note("NODE_FAILED", n.w);
+      abi.log("error", `cairn.layout: ${n.w}: ${String((e as any)?.message ?? e)}`);
+      return Label({ id: props.id, layout: props.layout, text: n.w });
+    }
   }
 
   private _bindProp(el: Element, id: string, prop: string, v: CValue): void {
@@ -1026,7 +1074,13 @@ export class Layout {
         this._paletteApplied = true;
         pal._apply();
         this._applyPartTokens();
-        if (this._opts.themeState && abi.wm.theme.state) abi.wm.theme.state(pal.key);
+        if (this._opts.themeState && abi.wm.theme.state) {
+          try {
+            abi.wm.theme.state(pal.key);
+          } catch {
+            note("THEME_STATE_DROPPED", pal.key);
+          }
+        }
         const a = this._artEl;
         if (a) for (const h of this._hitTokens) if (isBound(h.hit.hoverFill)) this._registerHit(a, h.hit);
       }
@@ -1098,13 +1152,17 @@ export class Layout {
       } else on = truthy(this.resolve(an.when));
       if (on && an.stop === null) {
         const ref = key.split("|")[0];
-        if (an.target) {
+        if (!(EFFECTS as readonly string[]).includes(an.effect)) {
+          note("EFFECT_UNKNOWN", String(an.effect));
+          an.stop = () => undefined;
+        } else if (an.target) {
           const el = this._byId.get(an.target)!;
           const h = el.effect(an.effect, { period: an.period });
           an.stop = () => h.stop?.();
         } else if (a) {
           an.stop = a.groupEffect(ref, an.effect, { period: an.period });
         } else {
+          note("EFFECT_NO_TARGET", ref);
           an.stop = () => undefined;
         }
       } else if (!on && an.stop !== null) {
@@ -1133,7 +1191,14 @@ export class Layout {
       });
     };
     const all = new Set([...this.reads, ...(this._opts.reads || [])]);
-    for (const p of all) if (!this._local.has(p)) handles.push(g.on("data", p, kick));
+    for (const p of all) {
+      if (this._local.has(p)) continue;
+      try {
+        handles.push(g.on("data", p, kick));
+      } catch {
+        // the world has no GNext: nothing to watch
+      }
+    }
     return () => handles.forEach((h) => g.off && g.off(h));
   }
 
@@ -1194,10 +1259,13 @@ export class Layout {
    * @param target The container.
    * @returns This layout.
    * @throws {CairnError} `TEXTPORT_REQUIRED` for a layout whose screen says `textport="none"` that is not in a slot.
+   *   On WaypointMU, which always draws the player's text pane, it is mounted and `TEXTPORT_NONE` is reported.
    */
   mount(target: Container): this {
-    if (this._spec.screens[0].textport === "none" && !this._opts._inSlot && !(target instanceof Slot)) {
-      throw new CairnError("TEXTPORT_REQUIRED", `layout ${this.id} has textport="none" and must be drawn in a slot`);
+    if (this._spec.screens[0]?.textport === "none" && !this._opts._inSlot && !(target instanceof Slot)) {
+      // WaypointMU draws the player's text pane itself, whatever a window holds: the hint is dropped, not the window.
+      if ((abi as any).strictProps) note("TEXTPORT_NONE", this.id);
+      else throw new CairnError("TEXTPORT_REQUIRED", `layout ${this.id} has textport="none" and must be drawn in a slot`);
     }
     target.add(this.root);
     this._mounted = true;

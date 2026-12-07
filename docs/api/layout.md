@@ -226,7 +226,7 @@ The attributes a part takes (version 1).
 
 
 ```ts
-export const PART_ATTRS = ["fill", "stroke", "opacity", "text", "x", "y", "rotate", "scale", "visible", "width", "height"];
+export const PART_ATTRS = ["fill", "stroke", "opacity", "text", "x", "y", "rotate", "scale", "scaleX", "scaleY", "skewX", "skewY",
 ```
 
 ## `art`
@@ -523,6 +523,7 @@ Adds the layout's root to a container (a window or a slot).
 - `target`: The container.
 - Returns: This layout.
 - Throws: {CairnError} `TEXTPORT_REQUIRED` for a layout whose screen says `textport="none"` that is not in a slot.
+  On WaypointMU, which always draws the player's text pane, it is mounted and `TEXTPORT_NONE` is reported.
 
 ```ts
 mount(

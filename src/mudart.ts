@@ -9,7 +9,8 @@ import { Handler, UIEvent, dispatcher } from "./core";
 import { Container, Element } from "./element";
 import { CairnError } from "./errors";
 import { abi } from "./host";
-import { reportDegraded } from "./report";
+import { note, reportDegraded } from "./report";
+import { EFFECTS, reducedMotion } from "./anim";
 
 declare function queueMicrotask(fn: () => void): void;
 
@@ -23,7 +24,7 @@ export type ArtRead = (path: string) => string;
  */
 export interface ArtDoc {
   source: string;
-  info?: { states?: string[]; animations?: { id: string }[] };
+  info?: { ids?: string[]; tags?: string[]; states?: string[]; animations?: { id: string; start?: string }[] };
 }
 
 /** A copy of plain data. */
@@ -64,6 +65,48 @@ export function compiledArt(src: unknown, read?: ArtRead): ArtDoc | undefined {
   }
 }
 
+// A standard effect as an animation of a part's opacity: `[time, opacity]` keys for a period of 1. The last key is
+// the part as drawn, which is what a player who asked for no motion sees. The same as cairn-lua's.
+const steps = (levels: number[]): number[][] => [
+  ...levels.flatMap((v, i) => [[i / levels.length, v], [(i + 1) / levels.length, v]]), [1, 1],
+];
+const EFFECT_KEYS: Record<string, number[][]> = {
+  pulse: [[0, 1], [0.5, 0.2], [1, 1]],
+  shimmer: [[0, 1], [0.5, 0.5], [1, 1]],
+  sweep: [[0, 0.2], [1, 1]],
+  blink: [[0, 1], [0.5, 1], [0.5, 0.2], [1, 0.2], [1, 1]],
+  scan: steps([0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]),
+  flicker: steps([1, 0.4, 0.9, 0.3, 0.8, 1, 0.5, 0.9, 0.4, 1, 0.6, 0.8, 0.3, 0.9, 0.7, 1]),
+};
+
+interface Effect { target: string; keys: number[][]; at: number }
+
+/** The value of repeating keys at `ms`. */
+function sample(keys: number[][], ms: number): number {
+  const t = ms % keys[keys.length - 1][0];
+  for (let i = keys.length - 2; i >= 0; i--) {
+    const [a, b] = [keys[i], keys[i + 1]];
+    if (t >= a[0]) return a[1] + (b[1] - a[1]) * (b[0] > a[0] ? (t - a[0]) / (b[0] - a[0]) : 1);
+  }
+  return keys[0][1];
+}
+
+/** The drawing's text with the effects added to its animations, for the host's reader. */
+function withEffects(source: string, effects: Map<string, Effect>): string {
+  const added = [...effects].map(([id, e]) => JSON.stringify({ id, target: e.target, slot: "opacity", repeat: true, keys: e.keys })).join(",");
+  const m = /"animations"\s*:\s*\[/.exec(source);
+  if (m) {
+    const at = m.index + m[0].length;
+    const rest = source.slice(at);
+    return source.slice(0, at) + added + (/^\s*\]/.test(rest) ? "" : ",") + rest;
+  }
+  // No list: a later key wins over an earlier one.
+  return source.replace(/\}\s*$/, () => `,"animations":[${added}]}`);
+}
+
+// Milliseconds between the frames of an effect cairn runs itself.
+const TICK = 100;
+
 /**
  * A drawing, a container: its children are placed on the drawing's named groups (a child with an `anchor` takes
  * that group's bounds). On a host that draws art (`abi.art.available`) the host is told of every change. Else, on
@@ -87,6 +130,13 @@ export class ArtElement extends Container {
   private _playing: { id: string; play: number }[] = [];
   private _runs = 0;
   private _fonts = false;
+  private _stopped = new Set<string>(); // animations that start with the drawing and were stopped
+  private _playOn = new Map<string, string[]>(); // click area to the animations a click on it starts
+  private _effects = new Map<string, Effect>();
+  private _text?: string; // the drawing's text, when it can be had: then the host runs the effects
+  private _read?: ArtRead;
+  private _clock: any = null;
+  private _wasMounted = false;
 
   /**
    * @param props `src` (the drawing's path in the package), `alt`, `read` (reads the file, instead of the host)
@@ -102,10 +152,12 @@ export class ArtElement extends Container {
     this.native = native;
     this.compiled = doc !== undefined;
     this._doc = doc;
+    this._read = read || (abi as any).read;
     if (!native && !doc) this._layout.dir = "col";
     if (doc) this._draw();
     this.on("hit", (e: UIEvent) => {
       const v = (e.value || {}) as any;
+      for (const id of this._playOn.get(`${v.ref}\0${v.key}`) || []) this.play(id);
       const h = this._hits.get(v.ref);
       if (h) h.handler(e);
     });
@@ -117,16 +169,28 @@ export class ArtElement extends Container {
     const hits: Record<string, any> = {};
     for (const [ref, h] of this._hits) hits[ref] = { value: h.opts.value, name: h.opts.name };
     const state: Record<string, any> = { parts: this._parts, rows: this._rows, hits };
-    if (doc.info) Object.assign(state, { states: this._artStates, animations: this._playing });
+    if (doc.info) {
+      const stopped = [...this._stopped].map((id) => ({ id, stop: true }));
+      Object.assign(state, { states: this._artStates, animations: [...this._playing, ...stopped] });
+    }
+    let source = doc.source;
+    if (this._effects.size && this._text !== undefined) source = withEffects(this._text, this._effects);
+    else if (this._effects.size) {
+      const parts: Record<string, any> = { ...this._parts };
+      for (const e of this._effects.values()) parts[e.target] = { ...parts[e.target], opacity: Math.round(sample(e.keys, e.at) * 1000) / 1000 };
+      state.parts = parts;
+    }
     let frame: any;
     try {
-      frame = (abi as any).mudart.frame(doc.source, state);
+      frame = (abi as any).mudart.frame(source, state);
     } catch (e) {
       abi.log("error", `cairn: ${String((e as any)?.message ?? e)}`);
       return;
     }
     if (!frame) return;
     for (const what of frame.skipped || []) reportDegraded("feature", `art ${what}`, "not_implemented");
+    this._playOn = new Map();
+    for (const h of frame.hits || []) if (h.play) this._playOn.set(`${h.ref}\0${h.key}`, h.play);
     // The fonts go with the first drawing only.
     const fonts = !this._fonts && frame.fonts?.length ? { fonts: frame.fonts } : {};
     if (frame.fonts?.length) this._fonts = true;
@@ -152,6 +216,12 @@ export class ArtElement extends Container {
 
   _mount(tree: string): void {
     super._mount(tree);
+    if (!this._wasMounted && this.compiled) {
+      // What the drawing says starts when it is shown.
+      const onLoad = (this._doc!.info?.animations || []).filter((a) => a.start === "load" && !this._stopped.has(a.id));
+      for (const id of onLoad.map((a) => a.id).sort()) this.play(id);
+    }
+    this._wasMounted = true;
     // At mount: every part set so far, merged per group, then the other calls in the order they were made.
     const refs = [...this._pendingParts];
     this._pendingParts.clear();
@@ -254,6 +324,70 @@ export class ArtElement extends Container {
     h.handler(evt);
   }
 
+  /** An effect on a part of a compiled drawing: an animation of its opacity. */
+  private _effect(ref: string, name: string, opts: { period?: number }): () => void {
+    const none = () => undefined;
+    if (!(EFFECTS as readonly string[]).includes(name)) {
+      note("EFFECT_UNKNOWN", String(name));
+      return none;
+    }
+    const info = this._doc!.info;
+    const names = ref.startsWith("tag:") ? info?.tags : info?.ids;
+    if (!names?.includes(ref.replace(/^tag:/, ""))) {
+      note("EFFECT_NO_TARGET", ref);
+      return none;
+    }
+    const period = Number(opts.period) > 0 ? Number(opts.period) : 1000;
+    const id = `cairn-fx:${ref}:${name}`;
+    if (this._text === undefined) {
+      const source = this._doc!.source;
+      try {
+        const text = /^\s*\{/.test(source) ? source : this._read?.(source);
+        if (typeof text === "string") this._text = text;
+      } catch {
+        // run it here instead
+      }
+    }
+    this._effects.set(id, { target: ref, keys: EFFECT_KEYS[name].map(([t, v]) => [t * period, v]), at: 0 });
+    if (this._text !== undefined) {
+      this._playing = [...this._playing.filter((p) => p.id !== id), { id, play: ++this._runs }];
+    } else if (reducedMotion()) {
+      this._effects.delete(id);
+      return none;
+    } else if (this._clock === null) {
+      // The host reads the drawing by its path only: the opacity is set from here, frame by frame.
+      try {
+        this._clock = abi.timer.every(TICK, () => this._tick());
+      } catch {
+        this._effects.delete(id);
+        note("EFFECT_DROPPED", `art.${name}`);
+        return none;
+      }
+    }
+    this._redraw();
+    return () => {
+      this.stop(id);
+    };
+  }
+
+  private _tick(): void {
+    // A drawing that has been taken off the screen stops counting.
+    if (this._wasMounted && !this._tree) return this._stopClock();
+    for (const e of this._effects.values()) e.at += TICK;
+    this._draw();
+  }
+
+  private _stopClock(): void {
+    if (this._clock !== null) abi.timer.cancel(this._clock);
+    this._clock = null;
+  }
+
+  /** Removes the drawing, and stops its effects. */
+  dispose(): void {
+    this._stopClock();
+    super.dispose();
+  }
+
   /**
    * Plays a standard effect on the group `ref` (`pulse`, `blink`, ...). Named `groupEffect` because `effect`
    * plays an effect on the element itself.
@@ -262,11 +396,13 @@ export class ArtElement extends Container {
    * @param name One of the six standard effects.
    * @param opts `period` in milliseconds.
    * @returns A function that stops the effect.
-   * @degrades Reported once; nothing plays.
+   * On a compiled drawing the effect is an animation of the part's opacity.
+   * @degrades Reported once on a host that draws no art; nothing plays.
    */
   groupEffect(ref: string, name: string, opts: { period?: number } = {}): () => void {
+    if (this.compiled) return this._effect(ref, name, opts);
     if (!this.native) {
-      reportDegraded("feature", this.compiled ? "art effects" : "art", "not_implemented");
+      reportDegraded("feature", "art", "not_implemented");
       return () => undefined;
     }
     let id: any = null;
@@ -339,6 +475,7 @@ export class ArtElement extends Container {
       abi.log("warn", `cairn: the drawing has no animation ${id}`);
       return stop;
     }
+    this._stopped.delete(id);
     // The host runs it for as long as it is listed; a new number starts it again.
     this._playing = [...this._playing.filter((p) => p.id !== id), { id, play: ++this._runs }];
     this._redraw();
@@ -351,11 +488,26 @@ export class ArtElement extends Container {
    * @returns This element.
    */
   stop(id?: string): this {
+    let changed = false;
+    for (const a of this._doc?.info?.animations || []) {
+      if (a.start === "load" && (id === undefined || id === a.id) && !this._stopped.has(a.id)) {
+        this._stopped.add(a.id);
+        changed = true;
+      }
+    }
+    for (const name of [...this._effects.keys()]) {
+      if (id === undefined || id === name) {
+        this._effects.delete(name);
+        changed = true;
+      }
+    }
+    if (!this._effects.size) this._stopClock();
     const left = id === undefined ? [] : this._playing.filter((p) => p.id !== id);
     if (left.length !== this._playing.length) {
       this._playing = left;
-      this._redraw();
+      changed = true;
     }
+    if (changed) this._redraw();
     return this;
   }
 

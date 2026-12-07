@@ -5,7 +5,7 @@
 import { abi } from "./host";
 import { CairnError } from "./errors";
 import { DEFAULT_EASE, easeFn } from "./ease";
-import { reportDegraded } from "./report";
+import { note, reportDegraded } from "./report";
 
 declare function queueMicrotask(fn: () => void): void;
 
@@ -183,6 +183,11 @@ function degradedAnimation(): void {
   reportDegraded("feature", "animation", "not_implemented");
 }
 
+// A host may have animation and still refuse a node (WaypointMU animates only its own named elements).
+function refused(target: any, what: string): void {
+  note("EFFECT_DROPPED", `${target._as || target.widget || "node"}.${what}`);
+}
+
 /**
  * Records the id the host returned for a started animation and registers the done callback. A host
  * that returns no id (`undefined` or `null`) cannot report the animation, so the handle finishes at
@@ -251,7 +256,16 @@ export function tween(target: Tweenable, to: Record<string, unknown>, opts: Twee
   }
   const h = new AnimHandle("tween");
   h._start = () => {
-    h._hostId = hostId(abi.anim.tween(target.id, to, { ms, ease, delay: opts.delay ?? 0, loop: opts.loop ?? 0, yoyo: !!opts.yoyo }), h);
+    let id: any;
+    try {
+      id = abi.anim.tween(target.id, to, { ms, ease, delay: opts.delay ?? 0, loop: opts.loop ?? 0, yoyo: !!opts.yoyo });
+    } catch {
+      refused(target, "tween");
+      target._tweenFallback(to);
+      h._finish();
+      return;
+    }
+    h._hostId = hostId(id, h);
   };
   h._jump = () => target._tweenFallback(to);
   if (opts.onDone) h.onDone(opts.onDone);
@@ -278,7 +292,15 @@ export function effect(target: Tweenable, name: string, opts: EffectOptions = {}
   if (reducedMotion()) return doneNow("effect");
   const h = new AnimHandle("effect");
   h._start = () => {
-    h._hostId = hostId(abi.anim.effect(target.id, name, { period: opts.period ?? 1000, ms: opts.ms ?? 0 }), h);
+    let id: any;
+    try {
+      id = abi.anim.effect(target.id, name, { period: opts.period ?? 1000, ms: opts.ms ?? 0 });
+    } catch {
+      refused(target, name);
+      h._finish();
+      return;
+    }
+    h._hostId = hostId(id, h);
   };
   if (opts.onDone) h.onDone(opts.onDone);
   h._launch();

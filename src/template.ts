@@ -89,7 +89,8 @@ export function siFormat(x: number, unit: string): string {
   let i = 0;
   const neg = x < 0;
   x = Math.abs(x);
-  while (x >= 1000 && i < prefixes.length - 1) {
+  // the prefix is chosen after rounding: 999.96 is "1 k", not "1000"
+  while (i < prefixes.length - 1 && Number(fixed(x, 1)) >= 1000) {
     x /= 1000;
     i++;
   }

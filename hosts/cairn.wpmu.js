@@ -112,6 +112,9 @@ export const abi = {
     frame: (...a) => raw.mudart.frame(...a),
     ...(typeof raw.mudart.info === "function" ? { info: (...a) => raw.mudart.info(...a) } : {}),
   } : undefined,
+  // read(path): a file of the calling package as text, or null. Optional; used to give compiled art's reader a
+  // drawing with effects added to it.
+  read: typeof raw.read === "function" ? (...a) => raw.read(...a) : undefined,
   // xml: the host's own XML parser, layer 1 of the layout loader (cairn.xml.parse). Optional: absent when the host
   // has none, and cairn reads XML with its portable scanner. parse(text) returns the neutral DOM
   // {name, attrs, attrOrder, children, text, line, col} (docs/layout.md) or throws an error with line and col.

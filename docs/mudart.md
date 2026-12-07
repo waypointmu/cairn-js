@@ -46,4 +46,13 @@ animations and honours reduced motion.
 
 cairn-lua also has its own reader (for Mudlet), runs animations itself there, and has `cairn.svg` for a script's
 own SVG. cairn-js has none of these. `repeat` is the method's name here; `repeatGroup`, cairn-lua's name, also works.
-Group effects (`pulse`, `blink` on a part) are not drawn on a compiled drawing, in either library.
+
+## Animations that start by themselves, and effects
+
+An animation with `start = "load"` runs when the drawing is first shown; one with `start = "click"` runs when its
+target is clicked: the host's click area lists the ids in `play`, and cairn plays them. `stop` stops either.
+
+A standard effect on a part (`groupEffect`, a layout's `<animate>`) is an animation of the part's opacity, the same
+keys as cairn-lua. When cairn can get the drawing's text (`opts.read`, a drawing given as text, or the host's
+`abi.read`) it adds the animation to it and the host runs it. Otherwise cairn sets the opacity from a timer, ten
+times a second.

@@ -401,7 +401,7 @@ export class GraphElement extends Element {
     if (p.max !== undefined) props.max = Number(p.max);
     super("graph", "graph", props);
     this._max = Number(p.samples ?? 60);
-    if (p.value instanceof Computed || typeof p.value === "string") this.bind("value", p.value);
+    if (p.value instanceof Computed || (typeof p.value === "string" && /^(gmcp|data|var|cmcp):/.test(p.value))) this.bind("value", p.value);
     else if (Array.isArray(p.value)) this.set(p.value);
     else if (p.value !== undefined) this.push(p.value);
   }

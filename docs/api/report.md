@@ -17,3 +17,18 @@ Reports a degraded item to the client as `GNext.Support.Report` (through the hos
 ```ts
 export function reportDegraded(kind: "widget" | "feature", name: string, reason: string): void {
 ```
+
+## `note`
+
+*function*
+
+Reports something left out, under a stable code (docs/layout.md): a support report item named
+`"<CODE> <subject>"` and a line in the log, each once.
+
+- `code`: The code, such as `PROP_DROPPED`.
+- `subject`: What it is about, such as `label.note`.
+*Internal: not part of the public API.*
+
+```ts
+export function note(code: string, subject: string): void {
+```

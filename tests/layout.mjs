@@ -19,7 +19,9 @@ console.log(`layout: ${n} vectors ok`);
 // ---- the builder calls, on a fresh instance with a native-art host ----
 const log = [];
 const rec = (p) => new Proxy(() => undefined, { get: (_, k) => rec(p + "." + String(k)), apply: (_, __, a) => (p === "raw.callback" ? "cb" : p === "raw.catalogue" ? { art: ["hit"] } : p === "raw.wm.window" ? { id: "w", tree: "t" } : { windows: [], console: null, heads: [], current: "main" }) });
-globalThis.wpmu = { ui: { _raw: rec("raw"), el: { set() {}, bind() {} }, art: { part: (...a) => log.push(["part", ...a]), repeat: (...a) => log.push(["repeat", ...a]), hit: (...a) => log.push(["hit", ...a]), effect: () => "e1", stop: () => {} } }, log: { error() {}, warn() {}, info() {} }, gmcp: { supportReport() {} } };
+// like the vectors' host: no canvas query, so not the engine that refuses unknown props
+const plain = new Proxy(rec("raw"), { get: (t, k) => (k === "canvas" || k === "mudart" ? undefined : t[k]) });
+globalThis.wpmu = { ui: { _raw: plain, el: { set() {}, bind() {} }, art: { part: (...a) => log.push(["part", ...a]), repeat: (...a) => log.push(["repeat", ...a]), hit: (...a) => log.push(["hit", ...a]), effect: () => "e1", stop: () => {} } }, log: { error() {}, warn() {}, info() {} }, gmcp: { supportReport() {} } };
 const c = await import(new URL("../dist/cairn.wpmu.js?builders", import.meta.url));
 const L = c.layout;
 

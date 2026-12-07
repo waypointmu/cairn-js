@@ -161,6 +161,15 @@ without art) operates a region.
 fire(
 ```
 
+### `ArtElement.dispose`
+
+Removes the drawing, and stops its effects.
+
+
+```ts
+dispose(
+```
+
 ### `ArtElement.groupEffect`
 
 Plays a standard effect on the group `ref` (`pulse`, `blink`, ...). Named `groupEffect` because `effect`
@@ -170,7 +179,8 @@ plays an effect on the element itself.
 - `name`: One of the six standard effects.
 - `opts`: `period` in milliseconds.
 - Returns: A function that stops the effect.
-- **Degrades:** Reported once; nothing plays.
+On a compiled drawing the effect is an animation of the part's opacity.
+- **Degrades:** Reported once on a host that draws no art; nothing plays.
 
 ```ts
 groupEffect(

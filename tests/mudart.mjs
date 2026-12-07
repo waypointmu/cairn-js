@@ -116,3 +116,47 @@ console.log("mudart: layout art ok");
   assert.deepEqual([flat.widget, flat._node().props], ["stack", {}]);
 }
 console.log("mudart: strict host ok");
+
+// ---- animations that start on load or click, and effects on a compiled drawing ----
+{
+  raw.canvas = () => true;
+  const seen = [];
+  const plain = { frame: raw.mudart.frame, info: raw.mudart.info };
+  raw.mudart.info = () => ({ ids: ["a"], tags: ["z"], states: [], animations: [{ id: "in", start: "load" }, { id: "press", start: "click" }] });
+  raw.mudart.frame = (source, state) => {
+    seen.push([source, JSON.parse(JSON.stringify(state))]);
+    return { viewBox: [0, 0, 1, 1], layers: [], hits: [{ ref: "a", key: "a", play: ["press"] }], boxes: {} };
+  };
+  const ticks = [];
+  globalThis.wpmu.timer = { every: (ms, fn) => { ticks.push(fn); return 1; }, cancel: () => ticks.splice(0), after: () => 2 };
+  const d = cairn.mudart.load("art/s.mudart");
+  await turn();
+  cairn.mudart.show(d, cairn.wm.window({ id: "s" }));
+  await turn();
+  assert.deepEqual(seen.at(-1)[1].animations, [{ id: "in", play: 1 }], "a load animation starts when shown");
+  d._emit({ type: "hit", target: d, value: { ref: "a", key: "a" }, stopPropagation() {} });
+  await turn();
+  assert.deepEqual(seen.at(-1)[1].animations.map((x) => x.id), ["in", "press"], "a click plays what the area lists");
+  d.stop();
+  await turn();
+  assert.deepEqual(seen.at(-1)[1].animations, [{ id: "in", stop: true }], "stopping says a load animation does not run");
+  // by path only: the opacity is set from the library's timer
+  const stop = d.groupEffect("a", "blink", { period: 200 });
+  await turn();
+  assert.equal(seen.at(-1)[1].parts.a.opacity, 1);
+  ticks[0]();
+  assert.equal(seen.at(-1)[1].parts.a.opacity, 0.2);
+  stop();
+  await turn();
+  assert.equal(seen.at(-1)[1].parts.a, undefined);
+  assert.equal(ticks.length, 0, "the timer stops with the effect");
+  // with the text: the host is given it in the drawing and runs it
+  const e = cairn.mudart.load('{"format":1,"animations":[{"id":"own"}]}');
+  e.groupEffect("a", "pulse", { period: 800 });
+  await turn();
+  assert.deepEqual(JSON.parse(seen.at(-1)[0]).animations.map((x) => x.id), ["cairn-fx:a:pulse", "own"]);
+  assert.deepEqual(JSON.parse(seen.at(-1)[0]).animations[0].keys, [[0, 1], [400, 0.2], [800, 1]]);
+  assert.equal(seen.at(-1)[1].animations[0].id, "cairn-fx:a:pulse");
+  Object.assign(raw.mudart, plain);
+}
+console.log("mudart: start and effects ok");

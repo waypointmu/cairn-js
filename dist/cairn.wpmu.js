@@ -111,6 +111,9 @@ var abi = {
     frame: (...a) => raw.mudart.frame(...a),
     ...typeof raw.mudart.info === "function" ? { info: (...a) => raw.mudart.info(...a) } : {}
   } : void 0,
+  // read(path): a file of the calling package as text, or null. Optional; used to give compiled art's reader a
+  // drawing with effects added to it.
+  read: typeof raw.read === "function" ? (...a) => raw.read(...a) : void 0,
   // xml: the host's own XML parser, layer 1 of the layout loader (cairn.xml.parse). Optional: absent when the host
   // has none, and cairn reads XML with its portable scanner. parse(text) returns the neutral DOM
   // {name, attrs, attrOrder, children, text, line, col} (docs/layout.md) or throws an error with line and col.
@@ -197,7 +200,7 @@ var CairnUnsupported = class extends CairnError {
 };
 
 // src/version.ts
-var version = "0.9.1";
+var version = "0.9.2";
 var abiVersion = 18;
 var requiresEngine = ">=0.1.0-beta9";
 if (abi.version !== abiVersion) {
@@ -264,9 +267,9 @@ var DEFAULT_EASE = "outCubic";
 function easeFn(name) {
   if (!name) return EASINGS[DEFAULT_EASE];
   if (Object.prototype.hasOwnProperty.call(EASINGS, name)) return EASINGS[name];
-  const steps = /^steps\((\d+)\)$/.exec(name);
-  if (steps) {
-    const n = Number(steps[1]);
+  const steps2 = /^steps\((\d+)\)$/.exec(name);
+  if (steps2) {
+    const n = Number(steps2[1]);
     if (n < 1 || n > 100) throw new CairnError("UNKNOWN_EASING", `steps(n) needs n from 1 to 100: ${name}`);
     return (t) => Math.min(1, Math.floor(t * n) / n);
   }
@@ -302,7 +305,18 @@ function reportDegraded(kind, name, reason) {
   const key = `${kind} ${name} ${reason}`;
   if (sent.has(key)) return;
   sent.add(key);
-  abi.gmcp.supportReport("", [{ kind, name, reason }]);
+  try {
+    abi.gmcp.supportReport("", [{ kind, name, reason }]);
+  } catch {
+  }
+}
+var noted = /* @__PURE__ */ new Set();
+function note(code, subject) {
+  const name = `${code} ${subject}`;
+  if (noted.has(name)) return;
+  noted.add(name);
+  abi.log("warn", `cairn.layout: ${name}`);
+  reportDegraded("feature", name, "not_implemented");
 }
 
 // src/anim.ts
@@ -412,6 +426,9 @@ function reducedMotion() {
 function degradedAnimation() {
   reportDegraded("feature", "animation", "not_implemented");
 }
+function refused(target, what) {
+  note("EFFECT_DROPPED", `${target._as || target.widget || "node"}.${what}`);
+}
 function hostId(id, h) {
   if (id === void 0 || id === null) {
     h._finish();
@@ -451,7 +468,16 @@ function tween(target, to, opts = {}) {
   }
   const h = new AnimHandle("tween");
   h._start = () => {
-    h._hostId = hostId(abi.anim.tween(target.id, to, { ms, ease: ease2, delay: opts.delay ?? 0, loop: opts.loop ?? 0, yoyo: !!opts.yoyo }), h);
+    let id;
+    try {
+      id = abi.anim.tween(target.id, to, { ms, ease: ease2, delay: opts.delay ?? 0, loop: opts.loop ?? 0, yoyo: !!opts.yoyo });
+    } catch {
+      refused(target, "tween");
+      target._tweenFallback(to);
+      h._finish();
+      return;
+    }
+    h._hostId = hostId(id, h);
   };
   h._jump = () => target._tweenFallback(to);
   if (opts.onDone) h.onDone(opts.onDone);
@@ -468,7 +494,15 @@ function effect(target, name, opts = {}) {
   if (reducedMotion()) return doneNow("effect");
   const h = new AnimHandle("effect");
   h._start = () => {
-    h._hostId = hostId(abi.anim.effect(target.id, name, { period: opts.period ?? 1e3, ms: opts.ms ?? 0 }), h);
+    let id;
+    try {
+      id = abi.anim.effect(target.id, name, { period: opts.period ?? 1e3, ms: opts.ms ?? 0 });
+    } catch {
+      refused(target, name);
+      h._finish();
+      return;
+    }
+    h._hostId = hostId(id, h);
   };
   if (opts.onDone) h.onDone(opts.onDone);
   h._launch();
@@ -608,6 +642,142 @@ var data = {
   }
 };
 
+// src/fit.ts
+function spec(text) {
+  const out = /* @__PURE__ */ new Map();
+  for (const word of text.split(" ").filter(Boolean)) {
+    const i = word.indexOf(":");
+    let kind = word.slice(i + 1);
+    const required = kind.endsWith("*");
+    if (required) kind = kind.slice(0, -1);
+    out.set(word.slice(0, i), kind.startsWith("=") ? { kind: "s", required, values: kind.slice(1).split("|") } : { kind, required });
+  }
+  return out;
+}
+var COMMON = spec("id:s label:s tone:=ok|warn|alert|accent|dim tip:s show_if:s style:o a11y:o live:=off|polite|assertive vars:o scope:o variants:o role:s enabled:b anim:o drawn:o menu:l");
+var LIST = "rows:a* columns:l selectable:b sort:a";
+var WIDGETS = new Map(Object.entries({
+  stack: "",
+  grid: "",
+  row: "",
+  col: "",
+  textport: "",
+  tabs: "selected:a",
+  split: "dir:=row|col ratio:n resizable:b",
+  frame: "elbows:l top:l bottom:l nav:l log:b expanded:b current:s",
+  label: "text:a image:a align:=left|center|right hover:o click:b",
+  button: "text:a* enabled:b hold_ms:n key:s state:=up|down",
+  gauge: "value:a* max:n text:s orientation:=horizontal|vertical|goofy|batty gradient:a fill:a min:n frac:n dir:=ltr|rtl|btt|ttb front:o back:o",
+  graph: "value:a* samples:n min:n max:n",
+  console: "lines:l wrap:b max:n font:s cmdline:b stamps:b times:l",
+  log: "rows:l kinds:a max:n",
+  list: LIST,
+  table: LIST,
+  tree: "nodes:l expanded:a",
+  input: "value:a placeholder:s secret:b",
+  image: "src:a alt:s* fit:s animate:b",
+  canvas: "ops:l alt:s viewBox:l layers:l hits:l boxes:a fonts:l",
+  editor: "value:s lang:s grammar:o completions:l diagnostics:l readonly:b wrap:b tabsize:n",
+  menubar: "menus:l",
+  statusbar: "segments:l",
+  elbow: "corner:=tl|tr|bl|br color:s text:a thickness:n",
+  band: "segments:l text:a color:s edge:=top|bottom",
+  radar: "contacts:a rings:n kind:=dish|square range:n heading:n",
+  scene: "layers:l entities:a alt:s size:o",
+  map: "rooms:a links:a here:a zoom:n"
+}).map(([name, text]) => [name, spec(text)]));
+var strict = () => Boolean(abi.strictProps);
+function noteOf(code, el, what) {
+  note(code, `${el._as || el.widget}.${what}`);
+}
+var propOf = (widget, prop) => WIDGETS.get(widget).get(prop) || COMMON.get(prop);
+function equivalent(el, prop) {
+  const w = WIDGETS.get(el.widget);
+  const free = (to) => el._props[to] === void 0 && el._bind[to] === void 0;
+  if (prop === "value" && w.has("text") && !w.has("value") && free("text")) return "text";
+  if (prop === "title" && free("label")) return "label";
+  if ((prop === "items" || prop === "contacts") && w.has("rows")) return "rows";
+  if ((prop === "items" || prop === "rows") && w.has("nodes")) return "nodes";
+  return void 0;
+}
+function coerce(p, v) {
+  const t = typeof v;
+  switch (p.kind) {
+    case "a":
+      return v;
+    case "n":
+      if (t === "number") return Number.isFinite(v) ? v : void 0;
+      return t === "string" && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : void 0;
+    case "b":
+      if (t === "boolean") return v;
+      return v === "true" ? true : v === "false" ? false : void 0;
+    case "s":
+      if (t === "number" || t === "boolean") v = String(v);
+      else if (t !== "string") return void 0;
+      return p.values && !p.values.includes(v) ? void 0 : v;
+  }
+  if (t !== "object" || v === null) return void 0;
+  return p.kind === "l" && !Array.isArray(v) ? void 0 : v;
+}
+function fitProp(el, prop, value) {
+  if (!WIDGETS.has(el.widget)) return [prop, value];
+  const p = propOf(el.widget, prop);
+  if (!p) {
+    if (value === void 0 || value === null) return void 0;
+    if ((prop === "color" || prop === "fill") && typeof value !== "object") {
+      el._tint = { ...el._tint, [prop]: value };
+      return ["style", { ...el._props.style || {}, [prop]: value }];
+    }
+    const to = equivalent(el, prop);
+    if (to) return fitProp(el, to, value);
+    if (prop === "follow" && (value === true || value === "true") && (el.widget === "console" || el.widget === "log")) return void 0;
+    noteOf("PROP_DROPPED", el, prop);
+    return void 0;
+  }
+  if (value === void 0 || value === null) return [prop, value];
+  let v = coerce(p, value);
+  if (v === void 0) {
+    noteOf("VALUE_DROPPED", el, prop);
+    return void 0;
+  }
+  if (prop === "style" && el._tint) v = { ...el._tint, ...v };
+  return [prop, v];
+}
+function fitBind(el, prop) {
+  if (!WIDGETS.has(el.widget) || propOf(el.widget, prop)) return prop;
+  const to = equivalent(el, prop);
+  if (to) return to;
+  noteOf("BIND_DROPPED", el, prop);
+  return void 0;
+}
+function fitHint(el, key, value) {
+  let v = value;
+  if (key === "order") v = Number.isFinite(Number(value)) ? Math.floor(Number(value)) : void 0;
+  else if (key === "collapse") v = coerce({ kind: "b", required: false }, value);
+  else if (typeof value !== "string") v = void 0;
+  if (v === void 0) noteOf("VALUE_DROPPED", el, key);
+  return v;
+}
+var ALWAYS = ["change", "show", "hide", "menu"];
+function fitNode(el, n, events) {
+  const w = WIDGETS.get(el.widget);
+  if (!w) return n;
+  for (const [prop, p] of w) {
+    if (!p.required || n.props[prop] !== void 0 || n.bind?.[prop]) continue;
+    if (prop === "text") n.props[prop] = n.props.label ?? "";
+    else if (prop === "value") n.props[prop] = 0;
+    else if (prop === "alt") n.props[prop] = "image";
+    else n.props[prop] = [];
+    noteOf("REQUIRED_FILLED", el, prop);
+  }
+  for (const ev of Object.keys(n.on).sort()) {
+    if (events.includes(ev) || ALWAYS.includes(ev)) continue;
+    delete n.on[ev];
+    noteOf("EVENT_DROPPED", el, ev);
+  }
+  return n;
+}
+
 // src/element.ts
 var LIFECYCLE_EVENTS = ["change", "show", "hide"];
 var STATES = ["hover", "down", "focus", "selected"];
@@ -645,6 +815,10 @@ var Element = class {
     __publicField(this, "_on", {});
     __publicField(this, "_handlers", /* @__PURE__ */ new Map());
     __publicField(this, "_map");
+    /** @internal The layout's name for the widget, for reports. */
+    __publicField(this, "_as");
+    /** @internal Colours kept in the style, for a widget without a prop for them. */
+    __publicField(this, "_tint");
     /** @internal The overrides for each state, by name (see `state`). */
     __publicField(this, "_states", {});
     __publicField(this, "_hovered", false);
@@ -655,7 +829,7 @@ var Element = class {
     this._map = map;
     this.id = props.id !== void 0 ? String(props.id) : `_${kind}${++seq}`;
     registry.set(this.id, this);
-    for (const k of Object.keys(props)) {
+    for (const k of strict() ? Object.keys(props).sort() : Object.keys(props)) {
       if (k !== "id") this._apply(k, props[k]);
     }
   }
@@ -666,11 +840,21 @@ var Element = class {
     const id = this.id;
     const setProp = (prop, value) => {
       if (value instanceof Computed) return bindProp(prop, value);
+      if (strict()) {
+        const f = fitProp(this, prop, value);
+        if (!f) return;
+        [prop, value] = f;
+      }
       if (value === void 0) delete this._props[prop];
       else this._props[prop] = value;
       ps.push({ op: "set_prop", node: id, prop, value: value === void 0 ? null : value });
     };
     const bindProp = (prop, src) => {
+      if (strict()) {
+        const to = fitBind(this, prop);
+        if (to === void 0) return;
+        prop = to;
+      }
       let path;
       if (src instanceof Computed) {
         path = "=" + src.expr;
@@ -686,6 +870,10 @@ var Element = class {
       ps.push({ op: "bind", node: id, prop, value: path });
     };
     const setLayout = () => ps.push({ op: "set_layout", node: id, layout: { ...this._layout } });
+    if (strict() && (k === "variants" || k === "layout") && v !== void 0 && v !== null && typeof v !== "object") {
+      noteOf("VALUE_DROPPED", this, k);
+      return ps;
+    }
     switch (k) {
       case "visible":
         this._layout.hidden = !v;
@@ -734,6 +922,8 @@ var Element = class {
       case "overflow":
       case "collapse":
       case "order":
+        if (strict()) v = fitHint(this, k, v);
+        if (strict() && v === void 0) break;
         this._layout[k] = v;
         setLayout();
         break;
@@ -800,7 +990,12 @@ var Element = class {
   /** Binds a property to live data ("gmcp:Char.Vitals.hp", "data:ops.target", "var:x", "cmcp:...")
    * or a computed value; it is evaluated natively whenever the data changes. */
   bind(prop, source) {
-    const uiProp = prop === "items" ? this._map.items || "rows" : this._map[prop] || prop;
+    let uiProp = prop === "items" ? this._map.items || "rows" : this._map[prop] || prop;
+    if (strict()) {
+      const to = fitBind(this, uiProp);
+      if (to === void 0) return this;
+      uiProp = to;
+    }
     let path;
     const ps = [];
     if (source instanceof Computed) {
@@ -981,7 +1176,7 @@ var Element = class {
     const n = { id: this.id, widget: this.widget, props: { ...this._props }, on };
     if (Object.keys(this._bind).length) n.bind = { ...this._bind };
     if (Object.keys(this._layout).length) n.layout = { ...this._layout };
-    return n;
+    return strict() ? fitNode(this, n, eventsOf(this.widget)) : n;
   }
   _mount(tree) {
     this._tree = tree;
@@ -1098,13 +1293,13 @@ var Container = class _Container extends Element {
 // src/window.ts
 function specOf(o) {
   const size = (s) => s ? { w: len(s.w), h: len(s.h) } : void 0;
-  const spec = { ...o, size: size(o.size), min: size(o.min), max: size(o.max) };
-  if (o.at) spec.at = { x: len(o.at.x), y: len(o.at.y) };
+  const spec2 = { ...o, size: size(o.size), min: size(o.min), max: size(o.max) };
+  if (o.at) spec2.at = { x: len(o.at.x), y: len(o.at.y) };
   if (o.variants) {
-    spec.variants = {};
-    for (const k of Object.keys(o.variants)) spec.variants[k] = specOf(o.variants[k]);
+    spec2.variants = {};
+    for (const k of Object.keys(o.variants)) spec2.variants[k] = specOf(o.variants[k]);
   }
-  return spec;
+  return spec2;
 }
 var Window = class extends Container {
   constructor(opts, existing) {
@@ -1484,7 +1679,7 @@ function Grid(props = {}, ...c) {
   const g = new Container("grid", "grid", rest);
   const n = typeof cols === "number" ? cols : String(cols || "").trim().split(/\s+/).filter(Boolean).length || 2;
   g._layout.dir = "grid";
-  g._layout.cols = n;
+  g._layout.cols = Math.floor(n);
   return g.add(...c);
 }
 function Split(props, a, b) {
@@ -1722,7 +1917,7 @@ var GraphElement = class extends Element {
     __publicField(this, "_samples", []);
     __publicField(this, "_max");
     this._max = Number(p.samples ?? 60);
-    if (p.value instanceof Computed || typeof p.value === "string") this.bind("value", p.value);
+    if (p.value instanceof Computed || typeof p.value === "string" && /^(gmcp|data|var|cmcp):/.test(p.value)) this.bind("value", p.value);
     else if (Array.isArray(p.value)) this.set(p.value);
     else if (p.value !== void 0) this.push(p.value);
   }
@@ -1934,13 +2129,13 @@ var factories = {
   elbow: Elbow,
   band: Band
 };
-function from(spec) {
-  const kids = (spec.children || []).map((c) => from(c));
-  if (spec.window) return wm.window(spec.window, ...kids);
-  const kind = Object.keys(spec).find((k) => factories[k]);
-  if (!kind) throw new Error("wpmu.ui.from: unknown element " + JSON.stringify(Object.keys(spec)));
-  const el = factories[kind](spec[kind] || {}, ...kids);
-  for (const prop of Object.keys(spec.bind || {})) el.bind(prop, spec.bind[prop]);
+function from(spec2) {
+  const kids = (spec2.children || []).map((c) => from(c));
+  if (spec2.window) return wm.window(spec2.window, ...kids);
+  const kind = Object.keys(spec2).find((k) => factories[k]);
+  if (!kind) throw new Error("wpmu.ui.from: unknown element " + JSON.stringify(Object.keys(spec2)));
+  const el = factories[kind](spec2[kind] || {}, ...kids);
+  for (const prop of Object.keys(spec2.bind || {})) el.bind(prop, spec2.bind[prop]);
   return el;
 }
 
@@ -2054,11 +2249,11 @@ function paneOf(p, els) {
     children: (p.children || []).map((c) => paneOf(c, els))
   };
 }
-function workspace(spec) {
+function workspace(spec2) {
   flush();
   const els = [];
   const keymap = {};
-  const menus = (spec.menus || []).map((m) => ({
+  const menus = (spec2.menus || []).map((m) => ({
     label: m.label,
     items: (m.items || []).map((it) => {
       if (it.key && it.command) keymap[it.key] = it.command;
@@ -2066,11 +2261,11 @@ function workspace(spec) {
     })
   }));
   let status = [];
-  if (spec.status instanceof Element) status = spec.status._props.segments || [];
-  else if (Array.isArray(spec.status)) status = spec.status;
+  if (spec2.status instanceof Element) status = spec2.status._props.segments || [];
+  else if (Array.isArray(spec2.status)) status = spec2.status;
   status = status.map((s) => ({ id: s.id || "", text: s.text || "" }));
   let ws = null;
-  const tree = abi.workspace.open({ id: spec.id || "", title: spec.title, menus, panes: paneOf(spec.panes, els), status, keymap }, (e) => ws && ws._event(e));
+  const tree = abi.workspace.open({ id: spec2.id || "", title: spec2.title, menus, panes: paneOf(spec2.panes, els), status, keymap }, (e) => ws && ws._event(e));
   ws = new Workspace(tree);
   ws.elements.push(...els);
   for (const el of els) el._mount(tree);
@@ -2102,6 +2297,37 @@ function compiledArt(src, read) {
     return void 0;
   }
 }
+var steps = (levels) => [
+  ...levels.flatMap((v, i) => [[i / levels.length, v], [(i + 1) / levels.length, v]]),
+  [1, 1]
+];
+var EFFECT_KEYS = {
+  pulse: [[0, 1], [0.5, 0.2], [1, 1]],
+  shimmer: [[0, 1], [0.5, 0.5], [1, 1]],
+  sweep: [[0, 0.2], [1, 1]],
+  blink: [[0, 1], [0.5, 1], [0.5, 0.2], [1, 0.2], [1, 1]],
+  scan: steps([0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]),
+  flicker: steps([1, 0.4, 0.9, 0.3, 0.8, 1, 0.5, 0.9, 0.4, 1, 0.6, 0.8, 0.3, 0.9, 0.7, 1])
+};
+function sample(keys, ms) {
+  const t = ms % keys[keys.length - 1][0];
+  for (let i = keys.length - 2; i >= 0; i--) {
+    const [a, b] = [keys[i], keys[i + 1]];
+    if (t >= a[0]) return a[1] + (b[1] - a[1]) * (b[0] > a[0] ? (t - a[0]) / (b[0] - a[0]) : 1);
+  }
+  return keys[0][1];
+}
+function withEffects(source, effects) {
+  const added = [...effects].map(([id, e]) => JSON.stringify({ id, target: e.target, slot: "opacity", repeat: true, keys: e.keys })).join(",");
+  const m = /"animations"\s*:\s*\[/.exec(source);
+  if (m) {
+    const at = m.index + m[0].length;
+    const rest = source.slice(at);
+    return source.slice(0, at) + added + (/^\s*\]/.test(rest) ? "" : ",") + rest;
+  }
+  return source.replace(/\}\s*$/, () => `,"animations":[${added}]}`);
+}
+var TICK = 100;
 var ArtElement = class extends Container {
   /**
    * @param props `src` (the drawing's path in the package), `alt`, `read` (reads the file, instead of the host)
@@ -2128,13 +2354,25 @@ var ArtElement = class extends Container {
     __publicField(this, "_playing", []);
     __publicField(this, "_runs", 0);
     __publicField(this, "_fonts", false);
+    __publicField(this, "_stopped", /* @__PURE__ */ new Set());
+    // animations that start with the drawing and were stopped
+    __publicField(this, "_playOn", /* @__PURE__ */ new Map());
+    // click area to the animations a click on it starts
+    __publicField(this, "_effects", /* @__PURE__ */ new Map());
+    __publicField(this, "_text");
+    // the drawing's text, when it can be had: then the host runs the effects
+    __publicField(this, "_read");
+    __publicField(this, "_clock", null);
+    __publicField(this, "_wasMounted", false);
     this.native = native;
     this.compiled = doc !== void 0;
     this._doc = doc;
+    this._read = read || abi.read;
     if (!native && !doc) this._layout.dir = "col";
     if (doc) this._draw();
     this.on("hit", (e) => {
       const v = e.value || {};
+      for (const id of this._playOn.get(`${v.ref}\0${v.key}`) || []) this.play(id);
       const h = this._hits.get(v.ref);
       if (h) h.handler(e);
     });
@@ -2145,16 +2383,28 @@ var ArtElement = class extends Container {
     const hits = {};
     for (const [ref, h] of this._hits) hits[ref] = { value: h.opts.value, name: h.opts.name };
     const state = { parts: this._parts, rows: this._rows, hits };
-    if (doc.info) Object.assign(state, { states: this._artStates, animations: this._playing });
+    if (doc.info) {
+      const stopped = [...this._stopped].map((id) => ({ id, stop: true }));
+      Object.assign(state, { states: this._artStates, animations: [...this._playing, ...stopped] });
+    }
+    let source = doc.source;
+    if (this._effects.size && this._text !== void 0) source = withEffects(this._text, this._effects);
+    else if (this._effects.size) {
+      const parts = { ...this._parts };
+      for (const e of this._effects.values()) parts[e.target] = { ...parts[e.target], opacity: Math.round(sample(e.keys, e.at) * 1e3) / 1e3 };
+      state.parts = parts;
+    }
     let frame;
     try {
-      frame = abi.mudart.frame(doc.source, state);
+      frame = abi.mudart.frame(source, state);
     } catch (e) {
       abi.log("error", `cairn: ${String(e?.message ?? e)}`);
       return;
     }
     if (!frame) return;
     for (const what of frame.skipped || []) reportDegraded("feature", `art ${what}`, "not_implemented");
+    this._playOn = /* @__PURE__ */ new Map();
+    for (const h of frame.hits || []) if (h.play) this._playOn.set(`${h.ref}\0${h.key}`, h.play);
     const fonts = !this._fonts && frame.fonts?.length ? { fonts: frame.fonts } : {};
     if (frame.fonts?.length) this._fonts = true;
     this.set({ ...fonts, viewBox: frame.viewBox, layers: frame.layers, hits: frame.hits, boxes: frame.boxes });
@@ -2176,6 +2426,11 @@ var ArtElement = class extends Container {
   }
   _mount(tree) {
     super._mount(tree);
+    if (!this._wasMounted && this.compiled) {
+      const onLoad = (this._doc.info?.animations || []).filter((a) => a.start === "load" && !this._stopped.has(a.id));
+      for (const id of onLoad.map((a) => a.id).sort()) this.play(id);
+    }
+    this._wasMounted = true;
     const refs = [...this._pendingParts];
     this._pendingParts.clear();
     const todo = this._deferred.splice(0);
@@ -2271,6 +2526,63 @@ var ArtElement = class extends Container {
     } };
     h.handler(evt);
   }
+  /** An effect on a part of a compiled drawing: an animation of its opacity. */
+  _effect(ref, name, opts) {
+    const none = () => void 0;
+    if (!EFFECTS.includes(name)) {
+      note("EFFECT_UNKNOWN", String(name));
+      return none;
+    }
+    const info = this._doc.info;
+    const names2 = ref.startsWith("tag:") ? info?.tags : info?.ids;
+    if (!names2?.includes(ref.replace(/^tag:/, ""))) {
+      note("EFFECT_NO_TARGET", ref);
+      return none;
+    }
+    const period = Number(opts.period) > 0 ? Number(opts.period) : 1e3;
+    const id = `cairn-fx:${ref}:${name}`;
+    if (this._text === void 0) {
+      const source = this._doc.source;
+      try {
+        const text = /^\s*\{/.test(source) ? source : this._read?.(source);
+        if (typeof text === "string") this._text = text;
+      } catch {
+      }
+    }
+    this._effects.set(id, { target: ref, keys: EFFECT_KEYS[name].map(([t, v]) => [t * period, v]), at: 0 });
+    if (this._text !== void 0) {
+      this._playing = [...this._playing.filter((p) => p.id !== id), { id, play: ++this._runs }];
+    } else if (reducedMotion()) {
+      this._effects.delete(id);
+      return none;
+    } else if (this._clock === null) {
+      try {
+        this._clock = abi.timer.every(TICK, () => this._tick());
+      } catch {
+        this._effects.delete(id);
+        note("EFFECT_DROPPED", `art.${name}`);
+        return none;
+      }
+    }
+    this._redraw();
+    return () => {
+      this.stop(id);
+    };
+  }
+  _tick() {
+    if (this._wasMounted && !this._tree) return this._stopClock();
+    for (const e of this._effects.values()) e.at += TICK;
+    this._draw();
+  }
+  _stopClock() {
+    if (this._clock !== null) abi.timer.cancel(this._clock);
+    this._clock = null;
+  }
+  /** Removes the drawing, and stops its effects. */
+  dispose() {
+    this._stopClock();
+    super.dispose();
+  }
   /**
    * Plays a standard effect on the group `ref` (`pulse`, `blink`, ...). Named `groupEffect` because `effect`
    * plays an effect on the element itself.
@@ -2279,11 +2591,13 @@ var ArtElement = class extends Container {
    * @param name One of the six standard effects.
    * @param opts `period` in milliseconds.
    * @returns A function that stops the effect.
-   * @degrades Reported once; nothing plays.
+   * On a compiled drawing the effect is an animation of the part's opacity.
+   * @degrades Reported once on a host that draws no art; nothing plays.
    */
   groupEffect(ref, name, opts = {}) {
+    if (this.compiled) return this._effect(ref, name, opts);
     if (!this.native) {
-      reportDegraded("feature", this.compiled ? "art effects" : "art", "not_implemented");
+      reportDegraded("feature", "art", "not_implemented");
       return () => void 0;
     }
     let id = null;
@@ -2352,6 +2666,7 @@ var ArtElement = class extends Container {
       abi.log("warn", `cairn: the drawing has no animation ${id}`);
       return stop2;
     }
+    this._stopped.delete(id);
     this._playing = [...this._playing.filter((p) => p.id !== id), { id, play: ++this._runs }];
     this._redraw();
     return stop2;
@@ -2362,11 +2677,26 @@ var ArtElement = class extends Container {
    * @returns This element.
    */
   stop(id) {
+    let changed = false;
+    for (const a of this._doc?.info?.animations || []) {
+      if (a.start === "load" && (id === void 0 || id === a.id) && !this._stopped.has(a.id)) {
+        this._stopped.add(a.id);
+        changed = true;
+      }
+    }
+    for (const name of [...this._effects.keys()]) {
+      if (id === void 0 || id === name) {
+        this._effects.delete(name);
+        changed = true;
+      }
+    }
+    if (!this._effects.size) this._stopClock();
     const left = id === void 0 ? [] : this._playing.filter((p) => p.id !== id);
     if (left.length !== this._playing.length) {
       this._playing = left;
-      this._redraw();
+      changed = true;
     }
+    if (changed) this._redraw();
     return this;
   }
   /** Adds the drawing to a container. */
@@ -3182,7 +3512,7 @@ function siFormat(x, unit2) {
   let i = 0;
   const neg = x < 0;
   x = Math.abs(x);
-  while (x >= 1e3 && i < prefixes.length - 1) {
+  while (i < prefixes.length - 1 && Number(fixed(x, 1)) >= 1e3) {
     x /= 1e3;
     i++;
   }
@@ -3373,14 +3703,14 @@ var Palette = class {
    * @param spec The compiled `palettes` entry.
    * @param tokens The layout's static tokens.
    */
-  constructor(spec, tokens = {}) {
-    __publicField(this, "spec", spec);
+  constructor(spec2, tokens = {}) {
+    __publicField(this, "spec", spec2);
     __publicField(this, "tokens", tokens);
     __publicField(this, "_key");
     __publicField(this, "_regs", []);
     /** The player's `alert_recolour`: `full` applies the whole palette, `edge` only the edge tokens, `off` none. */
     __publicField(this, "recolour", "full");
-    this._key = spec.default;
+    this._key = spec2.default;
   }
   /** The name of the palette in force. */
   get key() {
@@ -3435,10 +3765,26 @@ var Palette = class {
     for (const reg of this._regs) if (r[reg.token] !== void 0) reg.apply(r[reg.token]);
   }
 };
-function palette(spec, tokens = {}) {
-  return new Palette(spec, tokens);
+function palette(spec2, tokens = {}) {
+  return new Palette(spec2, tokens);
 }
-var PART_ATTRS = ["fill", "stroke", "opacity", "text", "x", "y", "rotate", "scale", "visible", "width", "height"];
+var PART_ATTRS = [
+  "fill",
+  "stroke",
+  "opacity",
+  "text",
+  "x",
+  "y",
+  "rotate",
+  "scale",
+  "scaleX",
+  "scaleY",
+  "skewX",
+  "skewY",
+  "visible",
+  "width",
+  "height"
+];
 function art(props = {}) {
   return new ArtElement(props);
 }
@@ -3519,7 +3865,7 @@ var MAKERS = {
   image: (p) => Image({ alt: p.id || "image", ...p }),
   scene: (p) => Scene(p)
 };
-function coerce(prop, v) {
+function coerce2(prop, v) {
   if (NUMBER_PROPS.has(prop) && /^-?\d+(\.\d+)?$/.test(v)) return Number(v);
   if (BOOL_PROPS.has(prop) && (v === "true" || v === "false")) return v === "true";
   return v;
@@ -3528,7 +3874,7 @@ var names = (s) => new Set(s.split(" ").filter(Boolean));
 var LABEL = "text image align hover click";
 var GAUGE = "value max text orientation vertical gradient fill";
 var ROWS = "rows items columns selectable sort";
-var CONSOLE = "lines wrap max font follow scrollback";
+var CONSOLE = "lines wrap max font follow scrollback rows kinds";
 var TAKES = {
   label: names(LABEL),
   button: names("text enabled hold_ms key state"),
@@ -3555,26 +3901,23 @@ var TAKES = {
   lights: names("names")
 };
 var BINDABLE = {
-  graph: names(LABEL),
+  graph: names("value"),
   joystick: names(LABEL),
   lights: names(LABEL),
-  slider: names(""),
-  toggle: names("text enabled")
+  slider: names("value"),
+  toggle: names("text value enabled")
 };
 var ANY = names("label tone tip live a11y visible");
 var KEPT = names("id layout role");
-function degradedProp(widget, w, prop, how) {
-  if (!abi.strictProps) return;
-  reportDegraded("feature", `${widget} ${prop}`, "not_implemented");
-  abi.log("warn", `cairn.layout: ${widget} is drawn as a ${w}, which has no ${prop}: ${how}`);
-}
+var COMPOSITE = names("graph slider joystick lights toggle");
+var CONTAINERS = names("vbox hbox stack grid tabs frame");
 function standIn(n, def, w, props, binds, follows) {
   const raw2 = n.props || {};
   const defaults = /* @__PURE__ */ new Set();
   for (const p of def?.props || []) {
     if (p.default !== void 0 && raw2[p.name] === void 0) {
       defaults.add(p.name);
-      props[p.name] = coerce(p.name, String(p.default));
+      props[p.name] = coerce2(p.name, String(p.default));
     }
   }
   if ((w === "label" || w === "button") && raw2.text === void 0) {
@@ -3584,10 +3927,7 @@ function standIn(n, def, w, props, binds, follows) {
     else if (!defaults.has("text")) from2 = defaults.has("value") ? "value" : defaults.has("label") ? "label" : void 0;
     if (from2) {
       if (props[from2] !== void 0) props.text = props[from2];
-      if (from2 === "value") {
-        delete props.value;
-        if (raw2.value !== void 0) degradedProp(n.w, w, from2, "shown as its text");
-      }
+      if (from2 === "value") delete props.value;
       for (const list of [binds, follows]) {
         for (let i = list.length - 1; i >= 0; i--) {
           if (list[i][0] !== from2) continue;
@@ -3612,7 +3952,7 @@ function standIn(n, def, w, props, binds, follows) {
     return false;
   });
   const kept = [fit(binds), fit(follows)];
-  for (const k of [...gone].sort()) degradedProp(n.w, w, k, "left out");
+  for (const k of [...gone].sort()) note("PROP_DROPPED", `${n.w}.${k}`);
   return kept;
 }
 function defaultSend(verb2, args) {
@@ -3622,7 +3962,7 @@ function defaultSend(verb2, args) {
 }
 var Layout = class _Layout {
   /** @internal Use `layout.load`. */
-  constructor(spec, opts) {
+  constructor(spec2, opts) {
     /** The layout's id. */
     __publicField(this, "id");
     /** The root element; add it to a window or a slot with `mount`. */
@@ -3639,6 +3979,7 @@ var Layout = class _Layout {
     __publicField(this, "_fnNodes", /* @__PURE__ */ new Set());
     __publicField(this, "_fnLast", /* @__PURE__ */ new Map());
     __publicField(this, "_tplNodes", /* @__PURE__ */ new Map());
+    __publicField(this, "_ids", /* @__PURE__ */ new Set());
     __publicField(this, "_palette", null);
     __publicField(this, "_artEl", null);
     __publicField(this, "_instances", []);
@@ -3654,28 +3995,31 @@ var Layout = class _Layout {
     __publicField(this, "_mounted", false);
     __publicField(this, "_dead", false);
     __publicField(this, "_paletteApplied", false);
-    if (!spec || spec.kind !== "layout" || !Array.isArray(spec.screens) || spec.screens.length === 0) {
+    if (!spec2 || spec2.kind !== "layout" || !Array.isArray(spec2.screens) || spec2.screens.length === 0 && !abi.strictProps) {
       throw new CairnError("BAD_LAYOUT", "cairn.layout.load needs a compiled layout with at least one screen");
     }
-    this._spec = spec;
+    this._spec = spec2;
     this._opts = opts;
-    this.id = spec.id;
-    for (const p of spec.local || []) this._local.add(p);
+    this.id = spec2.id || `layout${nextSeq()}`;
+    if (!spec2.id) note("LAYOUT_NO_ID", "layout");
+    for (const p of spec2.local || []) this._local.add(p);
     this._local.add("UI");
     this._local.add("Nav");
     for (const p of Object.keys(localDocs)) this._local.add(p);
     const reads = /* @__PURE__ */ new Set();
-    scan(spec, reads);
+    scan(spec2, reads);
     this.reads = [...reads];
-    if (spec.palettes) {
-      this._palette = new Palette(spec.palettes, spec.tokens || {});
+    if (spec2.palettes) {
+      this._palette = new Palette(spec2.palettes, spec2.tokens || {});
       if (opts.recolour) this._palette.recolour = opts.recolour;
     }
-    const screen = spec.screens[0];
+    const screen = spec2.screens[0] || { id: "", root: [] };
+    if (!spec2.screens[0]) note("LAYOUT_NO_SCREEN", this.id);
     screen.root = screen.root || [];
-    const rootId = `${spec.id}`;
-    if (spec.art) {
-      const a = new ArtElement({ id: rootId, src: spec.art, alt: spec.id, read: opts.read });
+    const rootId = this.id;
+    this._ids.add(rootId);
+    if (spec2.art) {
+      const a = new ArtElement({ id: rootId, src: spec2.art, alt: this.id, read: opts.read });
       this._artEl = a;
       this.root = a;
       for (let i = 0; i < screen.root.length; i++) {
@@ -3755,8 +4099,13 @@ var Layout = class _Layout {
     return `${this.id}:${n.id !== void 0 && n.id !== "" ? n.id : path}`;
   }
   _build(n, path, parentDir, onArt) {
-    const id = this._nid(n, path);
-    const props = { id };
+    let id = this._nid(n, path);
+    if (abi.strictProps && this._ids.has(id)) {
+      note("DUPLICATE_ID", id);
+      id = `${id}~${path}`;
+    }
+    this._ids.add(id);
+    let props = { id };
     const layout2 = {};
     let binds = [];
     let follows = [];
@@ -3773,7 +4122,7 @@ var Layout = class _Layout {
         else if (v.token !== void 0) follows.push([k, v.token]);
         continue;
       }
-      const val2 = coerce(k, String(v));
+      const val2 = coerce2(k, String(v));
       switch (k) {
         case "weight":
           layout2.grow = val2;
@@ -3804,6 +4153,14 @@ var Layout = class _Layout {
       const v = raw2["show-if"];
       if (v.bind || v.tpl || v.fn !== void 0) binds.push(["visible", v]);
     }
+    let shows;
+    if (abi.strictProps) {
+      if (isBound(raw2["show-if"])) {
+        shows = raw2["show-if"];
+        binds = binds.filter(([k]) => k !== "show-if" && k !== "visible");
+      }
+      for (const list of [binds, follows]) for (const b of list) if (b[0] === "style") b[0] = "role";
+    }
     if (n.anchor) layout2.anchor = n.anchor;
     if (Object.keys(layout2).length) props.layout = layout2;
     if (n.columns) props.columns = n.columns.map((c) => ({ ...c }));
@@ -3823,7 +4180,17 @@ var Layout = class _Layout {
     } else {
       const names2 = def ? fallbackNames(def.fallback) : [n.w, ...fallback];
       if (def) reportDegraded("widget", def.id, "unsupported_widget");
-      const w = names2.find((x) => MAKERS[x]);
+      let w = names2.find((x) => MAKERS[x]);
+      const children = n.children || [];
+      const box = !w && Boolean(abi.strictProps) && children.length > 0;
+      if (box) {
+        reportDegraded("widget", n.w, "unsupported_widget");
+        w = "vbox";
+        props = { id, ...props.layout ? { layout: props.layout } : {}, ...props.visible === false ? { visible: false } : {} };
+        binds = [];
+        follows = [];
+      }
+      if (abi.strictProps && children.length > 0 && !(w && CONTAINERS.has(w))) note("CHILDREN_DROPPED", n.w);
       if (!w) {
         reportDegraded("widget", n.w, "unsupported_widget");
         const own = { id };
@@ -3834,27 +4201,48 @@ var Layout = class _Layout {
         own.text ?? (own.text = n.w);
         el = MAKERS.label(own, []);
       } else {
-        if (w !== n.w && !def) reportDegraded("widget", n.w, "unsupported_widget");
-        if (w === "vbox" || w === "hbox" || w === "stack" || w === "grid" || w === "tabs" || w === "frame") {
+        if (w !== n.w && !def && !box) reportDegraded("widget", n.w, "unsupported_widget");
+        if (CONTAINERS.has(w)) {
           const d = w === "hbox" ? "row" : "col";
           kids = (n.children || []).map((c, i) => this._build(c, `${path}.${i}`, d, onArt)).filter(Boolean);
         }
-        if (def || w !== n.w) [binds, follows] = standIn(n, def, w, props, binds, follows);
-        el = MAKERS[w](props, kids);
+        if (!box && (def || w !== n.w || abi.strictProps && COMPOSITE.has(w))) [binds, follows] = standIn(n, def, w, props, binds, follows);
+        el = this._make(n, w, props, kids, binds);
         if (w === "slot") this._slots.push(el);
       }
     }
     if (!el) return null;
-    const showIf = raw2["show-if"];
-    if (abi.strictProps && isBound(showIf)) {
-      binds = binds.filter(([k]) => k !== "show-if" && k !== "visible");
-      this._shows.push({ el, when: showIf });
-    }
+    if (abi.strictProps) el._as = n.w;
+    if (shows !== void 0) this._shows.push({ el, when: shows });
     this._byId.set(id, el);
     for (const [k, v] of binds) this._bindProp(el, id, k, v);
     for (const [k, t] of follows) this._followToken(el, k, t);
     if (n.on && n.on.length) this._wireActions(el, n.on);
     return el;
+  }
+  /**
+   * Makes the widget `w` for node `n`. On a strict host what cairn itself would refuse is left out, and a widget
+   * that still cannot be made is a label.
+   */
+  _make(n, w, props, kids, binds) {
+    if (!abi.strictProps) return MAKERS[w](props, kids);
+    if ((w === "gauge" || w === "bar") && props.orientation !== void 0 && props.orientation !== "horizontal" && props.orientation !== "vertical") {
+      note("VALUE_DROPPED", `${n.w}.orientation`);
+      delete props.orientation;
+    }
+    if ((w === "log" || w === "console") && (props.rows !== void 0 || binds.some(([k]) => k === "rows"))) {
+      const el = new Element("log", "log", { id: props.id });
+      el._as = n.w;
+      const { id: _id, ...rest } = props;
+      return el.set(rest);
+    }
+    try {
+      return MAKERS[w](props, kids);
+    } catch (e) {
+      note("NODE_FAILED", n.w);
+      abi.log("error", `cairn.layout: ${n.w}: ${String(e?.message ?? e)}`);
+      return Label({ id: props.id, layout: props.layout, text: n.w });
+    }
   }
   _bindProp(el, id, prop, v) {
     if (!isBound(v)) return;
@@ -3895,15 +4283,15 @@ var Layout = class _Layout {
   // --- art: parts, hits and animations ---
   _wireArt() {
     const a = this._artEl;
-    const spec = this._spec;
+    const spec2 = this._spec;
     if (!a) {
-      if (spec.parts?.length || spec.hits?.length || spec.animate?.length) {
+      if (spec2.parts?.length || spec2.hits?.length || spec2.animate?.length) {
         reportDegraded("feature", "art", "not_implemented");
       }
       this._wireAnimations(null);
       return;
     }
-    for (const p of spec.parts || []) {
+    for (const p of spec2.parts || []) {
       for (const attr2 of ["fill", "stroke"]) {
         const v = p[attr2];
         if (v === void 0) continue;
@@ -3912,7 +4300,7 @@ var Layout = class _Layout {
         else a.part(p.ref, { [attr2]: v });
       }
     }
-    for (const h of spec.hits || []) {
+    for (const h of spec2.hits || []) {
       this._hitTokens.push({ ref: h.ref, hit: h });
       this._registerHit(a, h);
     }
@@ -4042,7 +4430,13 @@ var Layout = class _Layout {
         this._paletteApplied = true;
         pal._apply();
         this._applyPartTokens();
-        if (this._opts.themeState && abi.wm.theme.state) abi.wm.theme.state(pal.key);
+        if (this._opts.themeState && abi.wm.theme.state) {
+          try {
+            abi.wm.theme.state(pal.key);
+          } catch {
+            note("THEME_STATE_DROPPED", pal.key);
+          }
+        }
         const a = this._artEl;
         if (a) {
           for (const h of this._hitTokens) if (isBound(h.hit.hoverFill)) this._registerHit(a, h.hit);
@@ -4107,13 +4501,17 @@ var Layout = class _Layout {
       } else on = truthy(this.resolve(an.when));
       if (on && an.stop === null) {
         const ref = key.split("|")[0];
-        if (an.target) {
+        if (!EFFECTS.includes(an.effect)) {
+          note("EFFECT_UNKNOWN", String(an.effect));
+          an.stop = () => void 0;
+        } else if (an.target) {
           const el = this._byId.get(an.target);
           const h = el.effect(an.effect, { period: an.period });
           an.stop = () => h.stop?.();
         } else if (a) {
           an.stop = a.groupEffect(ref, an.effect, { period: an.period });
         } else {
+          note("EFFECT_NO_TARGET", ref);
           an.stop = () => void 0;
         }
       } else if (!on && an.stop !== null) {
@@ -4141,7 +4539,13 @@ var Layout = class _Layout {
       });
     };
     const all = /* @__PURE__ */ new Set([...this.reads, ...this._opts.reads || []]);
-    for (const p of all) if (!this._local.has(p)) handles.push(g.on("data", p, kick));
+    for (const p of all) {
+      if (this._local.has(p)) continue;
+      try {
+        handles.push(g.on("data", p, kick));
+      } catch {
+      }
+    }
     return () => handles.forEach((h) => g.off && g.off(h));
   }
   // --- views and slots (A6) ---
@@ -4159,9 +4563,9 @@ var Layout = class _Layout {
     if (entry) {
       let child = this._children.get(view2);
       if (!child) {
-        const spec = "layout" in entry && entry.layout ? entry.layout : entry;
+        const spec2 = "layout" in entry && entry.layout ? entry.layout : entry;
         const fns = "layout" in entry && entry.layout ? entry.fns : void 0;
-        child = new _Layout(spec, { ...this._opts, fns: fns || this._opts.fns, _inSlot: true });
+        child = new _Layout(spec2, { ...this._opts, fns: fns || this._opts.fns, _inSlot: true });
         this._children.set(view2, child);
       }
       for (const s of this._slots) if (s.region === "main") s.fill(child);
@@ -4196,10 +4600,12 @@ var Layout = class _Layout {
    * @param target The container.
    * @returns This layout.
    * @throws {CairnError} `TEXTPORT_REQUIRED` for a layout whose screen says `textport="none"` that is not in a slot.
+   *   On WaypointMU, which always draws the player's text pane, it is mounted and `TEXTPORT_NONE` is reported.
    */
   mount(target) {
-    if (this._spec.screens[0].textport === "none" && !this._opts._inSlot && !(target instanceof Slot)) {
-      throw new CairnError("TEXTPORT_REQUIRED", `layout ${this.id} has textport="none" and must be drawn in a slot`);
+    if (this._spec.screens[0]?.textport === "none" && !this._opts._inSlot && !(target instanceof Slot)) {
+      if (abi.strictProps) note("TEXTPORT_NONE", this.id);
+      else throw new CairnError("TEXTPORT_REQUIRED", `layout ${this.id} has textport="none" and must be drawn in a slot`);
     }
     target.add(this.root);
     this._mounted = true;
@@ -4338,21 +4744,21 @@ function loadSource(src, opts = {}) {
   const compiled = typeof src.compiled === "string" ? JSON.parse(src.compiled) : src.compiled;
   const xml2 = src.xml;
   if (xml2 === void 0 && compiled === void 0) throw new CairnError("BAD_LAYOUT", "loadSource needs xml, compiled, or both");
-  let spec;
+  let spec2;
   let how;
   const native = abi.layout && typeof abi.layout.parse === "function" ? abi.layout : null;
   if (xml2 !== void 0 && native) {
     const r = native.parse(xml2);
-    spec = typeof r === "string" ? JSON.parse(r) : r;
+    spec2 = typeof r === "string" ? JSON.parse(r) : r;
     how = "native";
   } else if (compiled !== void 0 && (xml2 === void 0 || compiled.sourceFnv === fnv1a(xml2))) {
-    spec = compiled;
+    spec2 = compiled;
     how = "compiled";
   } else {
-    spec = parseXML(xml2);
+    spec2 = parseXML(xml2);
     how = "parsed";
   }
-  const l = new Layout(spec, opts);
+  const l = new Layout(spec2, opts);
   l.source = how;
   return l;
 }

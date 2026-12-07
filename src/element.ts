@@ -8,6 +8,7 @@ import { Computed, Verb, data } from "./data";
 import { CairnError } from "./errors";
 import { abi } from "./host";
 import { reportDegraded } from "./report";
+import { fitBind, fitHint, fitNode, fitProp, noteOf, strict } from "./fit";
 
 declare function queueMicrotask(fn: () => void): void;
 
@@ -71,6 +72,10 @@ export class Element {
   protected _on: Record<string, any> = {};
   protected _handlers = new Map<string, Handler[]>();
   protected _map: Record<string, string>;
+  /** @internal The layout's name for the widget, for reports. */
+  _as?: string;
+  /** @internal Colours kept in the style, for a widget without a prop for them. */
+  _tint?: Record<string, unknown>;
   /** @internal The overrides for each state, by name (see `state`). */
   _states: Record<string, Record<string, any>> = {};
   private _hovered = false;
@@ -83,7 +88,8 @@ export class Element {
     this._map = map;
     this.id = props.id !== undefined ? String(props.id) : `_${kind}${++seq}`;
     registry.set(this.id, this);
-    for (const k of Object.keys(props)) {
+    // On a strict host in one order, as cairn-lua, so that what is reported is the same every time.
+    for (const k of strict() ? Object.keys(props).sort() : Object.keys(props)) {
       if (k !== "id") this._apply(k, props[k]);
     }
   }
@@ -96,11 +102,21 @@ export class Element {
     const id = this.id;
     const setProp = (prop: string, value: any) => {
       if (value instanceof Computed) return bindProp(prop, value);
+      if (strict()) {
+        const f = fitProp(this as any, prop, value);
+        if (!f) return;
+        [prop, value] = f;
+      }
       if (value === undefined) delete this._props[prop];
       else this._props[prop] = value;
       ps.push({ op: "set_prop", node: id, prop, value: value === undefined ? null : value });
     };
     const bindProp = (prop: string, src: string | Computed) => {
+      if (strict()) {
+        const to = fitBind(this as any, prop);
+        if (to === undefined) return;
+        prop = to;
+      }
       let path: string;
       if (src instanceof Computed) {
         path = "=" + src.expr;
@@ -116,6 +132,10 @@ export class Element {
       ps.push({ op: "bind", node: id, prop, value: path });
     };
     const setLayout = () => ps.push({ op: "set_layout", node: id, layout: { ...this._layout } });
+    if (strict() && (k === "variants" || k === "layout") && v !== undefined && v !== null && typeof v !== "object") {
+      noteOf("VALUE_DROPPED", this, k);
+      return ps;
+    }
     switch (k) {
       case "visible":
         this._layout.hidden = !v;
@@ -165,6 +185,8 @@ export class Element {
       case "overflow":
       case "collapse":
       case "order":
+        if (strict()) v = fitHint(this as any, k, v);
+        if (strict() && v === undefined) break;
         this._layout[k] = v;
         setLayout();
         break;
@@ -237,7 +259,12 @@ export class Element {
   /** Binds a property to live data ("gmcp:Char.Vitals.hp", "data:ops.target", "var:x", "cmcp:...")
    * or a computed value; it is evaluated natively whenever the data changes. */
   bind(prop: string, source: string | Computed): this {
-    const uiProp = prop === "items" ? this._map.items || "rows" : this._map[prop] || prop;
+    let uiProp = prop === "items" ? this._map.items || "rows" : this._map[prop] || prop;
+    if (strict()) {
+      const to = fitBind(this as any, uiProp);
+      if (to === undefined) return this;
+      uiProp = to;
+    }
     let path: string;
     const ps: any[] = [];
     if (source instanceof Computed) {
@@ -430,7 +457,7 @@ export class Element {
     const n: any = { id: this.id, widget: this.widget, props: { ...this._props }, on };
     if (Object.keys(this._bind).length) n.bind = { ...this._bind };
     if (Object.keys(this._layout).length) n.layout = { ...this._layout };
-    return n;
+    return strict() ? fitNode(this as any, n, eventsOf(this.widget)) : n;
   }
 
   _mount(tree: string): void {

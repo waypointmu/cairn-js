@@ -5,7 +5,7 @@ import { abi } from "./host";
 import { CairnError } from "./errors";
 
 /** The cairn version of this build (semver). It changes with the library. */
-export const version = "0.9.1";
+export const version = "0.9.2";
 
 /**
  * The host ABI version this library needs (an integer). It changes when any entry of the ABI

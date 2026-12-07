@@ -9,12 +9,13 @@ Generated from the JSDoc in `src/` by `tools/apidoc.py`.
 - [ease](ease.md): 4 exported names
 - [element](element.md): 12 exported names
 - [errors](errors.md): 2 exported names
+- [fit](fit.md): 7 exported names
 - [from](from.md): 2 exported names
 - [index](index.md): 1 exported names
 - [layout](layout.md): 29 exported names
 - [layoutxml](layoutxml.md): 9 exported names
 - [mudart](mudart.md): 8 exported names
-- [report](report.md): 1 exported names
+- [report](report.md): 2 exported names
 - [screen](screen.md): 1 exported names
 - [template](template.md): 8 exported names
 - [theme](theme.md): 3 exported names

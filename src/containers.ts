@@ -33,7 +33,7 @@ export function Grid(props: Record<string, any> = {}, ...c: Child[]): Container 
   const g = new Container("grid", "grid", rest);
   const n = typeof cols === "number" ? cols : String(cols || "").trim().split(/\s+/).filter(Boolean).length || 2;
   (g as any)._layout.dir = "grid";
-  (g as any)._layout.cols = n;
+  (g as any)._layout.cols = Math.floor(n);
   return g.add(...c);
 }
 
