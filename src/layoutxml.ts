@@ -211,7 +211,7 @@ export function parseValue(s: string): CValue {
 export function parseDefValue(s: string): CValue {
   const t = trim(s);
   const n = t.length;
-  if (n > 8 && t.charCodeAt(0) === 123 && t.charCodeAt(n - 1) === 125) {
+  if (n > 7 && t.charCodeAt(0) === 123 && t.charCodeAt(n - 1) === 125) {
     const inner = t.slice(1, n - 1);
     if (inner.startsWith("@prop:") && inner.length > 6 && inner.indexOf("}") === -1) return { prop: inner.slice(6) };
     if (inner.startsWith("@row:") && inner.length > 5 && inner.indexOf("}") === -1) return { row: inner.slice(5) };

@@ -1150,7 +1150,9 @@ export class Layout {
         const text = raw === undefined ? undefined : valueText(raw).toLowerCase();
         on = text !== undefined && an.whenIn.some((w) => w.toLowerCase() === text);
       } else on = truthy(this.resolve(an.when));
-      if (on && an.stop === null) {
+      // An element not yet on screen is not there for the host to animate: `mount` runs this again.
+      const waits = !!an.target && abi.anim.available && !this._byId.get(an.target)!._tree;
+      if (on && an.stop === null && !waits) {
         const ref = key.split("|")[0];
         if (!(EFFECTS as readonly string[]).includes(an.effect)) {
           note("EFFECT_UNKNOWN", String(an.effect));
@@ -1270,6 +1272,7 @@ export class Layout {
     target.add(this.root);
     this._mounted = true;
     flush();
+    this._runAnimations();
     return this;
   }
 

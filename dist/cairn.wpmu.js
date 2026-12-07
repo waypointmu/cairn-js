@@ -200,7 +200,7 @@ var CairnUnsupported = class extends CairnError {
 };
 
 // src/version.ts
-var version = "0.9.2";
+var version = "0.9.3";
 var abiVersion = 18;
 var requiresEngine = ">=0.1.0-beta9";
 if (abi.version !== abiVersion) {
@@ -3158,7 +3158,7 @@ function parseValue(s) {
 function parseDefValue(s) {
   const t = trim(s);
   const n = t.length;
-  if (n > 8 && t.charCodeAt(0) === 123 && t.charCodeAt(n - 1) === 125) {
+  if (n > 7 && t.charCodeAt(0) === 123 && t.charCodeAt(n - 1) === 125) {
     const inner = t.slice(1, n - 1);
     if (inner.startsWith("@prop:") && inner.length > 6 && inner.indexOf("}") === -1) return { prop: inner.slice(6) };
     if (inner.startsWith("@row:") && inner.length > 5 && inner.indexOf("}") === -1) return { row: inner.slice(5) };
@@ -4499,7 +4499,8 @@ var Layout = class _Layout {
         const text = raw2 === void 0 ? void 0 : valueText(raw2).toLowerCase();
         on = text !== void 0 && an.whenIn.some((w) => w.toLowerCase() === text);
       } else on = truthy(this.resolve(an.when));
-      if (on && an.stop === null) {
+      const waits = !!an.target && abi.anim.available && !this._byId.get(an.target)._tree;
+      if (on && an.stop === null && !waits) {
         const ref = key.split("|")[0];
         if (!EFFECTS.includes(an.effect)) {
           note("EFFECT_UNKNOWN", String(an.effect));
@@ -4610,6 +4611,7 @@ var Layout = class _Layout {
     target.add(this.root);
     this._mounted = true;
     flush();
+    this._runAnimations();
     return this;
   }
   /**

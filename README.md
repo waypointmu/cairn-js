@@ -3,7 +3,7 @@
 The cairn UI library for JavaScript: windows, screens, themes, widgets, containers and
 workspaces, for a host that provides the cairn ABI.
 
-Version 0.9.2 (`cairn.version`).
+Version 0.9.3 (`cairn.version`).
 
 - `src/` is the library. It is host-neutral and calls only the object `abi`.
 - `hosts/` holds one host ABI file per host, named `cairn.<host>.js`. `cairn.wpmu.js` is
