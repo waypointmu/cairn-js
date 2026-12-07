@@ -13,11 +13,11 @@ Generated from the JSDoc in `src/` by `tools/apidoc.py`.
 - [from](from.md): 2 exported names
 - [index](index.md): 1 exported names
 - [layout](layout.md): 29 exported names
-- [layoutxml](layoutxml.md): 9 exported names
+- [layoutxml](layoutxml.md): 11 exported names
 - [mudart](mudart.md): 9 exported names
 - [report](report.md): 2 exported names
 - [screen](screen.md): 1 exported names
-- [template](template.md): 8 exported names
+- [template](template.md): 9 exported names
 - [theme](theme.md): 3 exported names
 - [version](version.md): 3 exported names
 - [widgets](widgets.md): 34 exported names

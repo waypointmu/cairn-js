@@ -94,11 +94,12 @@ const FILTER_SI = /^si:[A-Za-z/]{1,8}$/;
 
 /**
  * True when a filter is in the closed list of version 1: `upper`, `lower`, `%d`, `%.Nf` (N 0 to 6),
- * `si:UNIT`, `default:TEXT`.
+ * `si:UNIT`, `default:TEXT`, `map:KEY=VALUE,...,*=VALUE`.
  * @param f The filter text.
  * @returns Whether it is a known filter.
  */
 export function validFilter(f: string): boolean {
+  if (f.startsWith("map:")) return f.slice(4).split(",").every((p) => /^[^=|{}]*=[^=|{}]*$/.test(p));
   return f === "upper" || f === "lower" || f === "%d" || FILTER_DEC.test(f) || FILTER_SI.test(f) || f.startsWith("default:");
 }
 
@@ -213,10 +214,28 @@ export function parseDefValue(s: string): CValue {
   const n = t.length;
   if (n > 7 && t.charCodeAt(0) === 123 && t.charCodeAt(n - 1) === 125) {
     const inner = t.slice(1, n - 1);
-    if (inner.startsWith("@prop:") && inner.length > 6 && inner.indexOf("}") === -1) return { prop: inner.slice(6) };
-    if (inner.startsWith("@row:") && inner.length > 5 && inner.indexOf("}") === -1) return { row: inner.slice(5) };
+    const kind = inner.startsWith("@prop:") ? "prop" : inner.startsWith("@row:") ? "row" : "";
+    if (kind && inner.indexOf("}") === -1 && inner.indexOf("{") === -1) {
+      const [field, ...filters] = inner.slice(kind.length + 2).split("|");
+      if (!filters.every(validFilter)) return s; // an unknown filter: literal text
+      const out: any = { [kind]: field };
+      if (filters.length) out.filters = filters;
+      if (field !== "") return out;
+    }
   }
-  return parseValue(s);
+  const v: any = parseValue(s);
+  // `row` and `prop` are not data packages: inside a longer text they stay literal.
+  const own = (x: any) => !!x && typeof x === "object" && !!x.bind && (x.bind.pkg === "row" || x.bind.pkg === "prop");
+  if (typeof v === "object" && (own(v) || (v.tpl || []).some(own))) return s;
+  return v;
+}
+
+// A value of an action. `{@row:}` is not defined there (the row arrives as `$event.value`): it stays text.
+function actionValue(s: string): CValue {
+  const p: any = parseValue(s);
+  const row = (x: any) => !!x && typeof x === "object" && !!x.bind && x.bind.pkg === "row";
+  if (typeof p === "object" && (row(p) || (p.tpl || []).some(row))) return s;
+  return p;
 }
 
 function isValueObject(v: unknown): boolean {
@@ -225,7 +244,7 @@ function isValueObject(v: unknown): boolean {
 
 function walkArgs(v: any): any {
   if (typeof v === "string") {
-    const p = parseValue(v);
+    const p = actionValue(v);
     return typeof p === "string" ? v : p;
   }
   if (Array.isArray(v)) return v.map(walkArgs);
@@ -240,7 +259,7 @@ function walkArgs(v: any): any {
 function compileArgs(raw: string): any {
   const t = trim(raw);
   if (t === "") return undefined;
-  const whole: any = parseValue(t);
+  const whole: any = actionValue(t);
   // only a lone {fn:x} or plain {@p:x} makes the whole argument object computed (a filtered one is not JSON either)
   if (typeof whole !== "string" && (whole.fn !== undefined || (whole.bind && !whole.filters))) return whole;
   let j: any;
@@ -303,18 +322,123 @@ function action(e: XElement): any {
   const set = attr(e, "set");
   if (set !== "") a.set = set;
   const to = attr(e, "to");
-  if (to !== "") a.to = parseValue(to);
+  if (to !== "") a.to = actionValue(to);
   const show = attr(e, "show");
-  if (show !== "") a.show = parseValue(show);
+  if (show !== "") a.show = actionValue(show);
   const emit = attr(e, "emit");
   if (emit !== "") a.emit = emit;
+  const sound = attr(e, "sound");
+  if (sound !== "") a.sound = sound;
   return a;
 }
 
-const SKIP = new Set(["on", "transition", "state", "animate", "tokens", "token", "panels", "panel", "svg-part", "art", "column"]);
+const has = (e: XElement, name: string): boolean => e.attrs.some((a) => a[0] === name);
+const plainNumber = (s: string): string | number => (/^-?\d+$/.test(s) || /^-?\d*\.\d+$/.test(s) ? Number(s) : s);
 
-function node(e: XElement, depth: number, key: string): any | null {
-  if (SKIP.has(e.name)) return null;
+// "opacity:0,y:14" as an object, property to value.
+function propList(s: string): Record<string, string | number> | undefined {
+  const out: Record<string, string | number> = {};
+  for (const item of s.split(",")) {
+    const c = item.indexOf(":");
+    const k = c < 0 ? "" : item.slice(0, c).trim();
+    if (k !== "") out[k] = plainNumber(item.slice(c + 1).trim());
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function condition(a: XElement, into: any): any {
+  const when = val(attr(a, "when"));
+  if (when !== undefined) into.when = when;
+  const whenIn = fields(attr(a, "when-in"));
+  if (whenIn.length) into.whenIn = whenIn;
+  return into;
+}
+
+function hit(e: XElement): any {
+  const h: any = { ref: attr(e, "ref") };
+  const value = attr(e, "value");
+  if (value !== "") h.value = value;
+  const key = attr(e, "key");
+  if (key !== "") h.key = key;
+  const hover = val(attr(e, "hover-fill"));
+  if (hover !== undefined) h.hoverFill = hover;
+  const down = attr(e, "down-scale");
+  if (down !== "") h.downScale = down;
+  const name = attr(e, "accessible-name");
+  if (name !== "") h.name = name;
+  const on: any[] = [];
+  for (const ch of e.children) if (ch.name === "on") on.push(action(ch));
+  if (on.length) h.on = on;
+  return h;
+}
+
+const STATE_OWN = new Set(["ref", "on", "ms", "ease", "delay", "xmlns"]);
+
+// The elements a layout collects wherever the XML puts them (GMCP+ 3.2.22): element name to list and converter.
+const COLLECT: Record<string, [string, (e: XElement) => any]> = {
+  hit: ["hits", hit],
+  "svg-part": ["parts", (n) => {
+    const p: any = { ref: attr(n, "ref") };
+    const fill = val(attr(n, "fill"));
+    if (fill !== undefined) p.fill = fill;
+    const stroke = val(attr(n, "stroke"));
+    if (stroke !== undefined) p.stroke = stroke;
+    return p;
+  }],
+  animate: ["animate", (a) => {
+    const an = condition(a, { ref: attr(a, "ref"), effect: attr(a, "effect") });
+    const period = intAttr(a, "period");
+    if (period !== 0) an.period = period;
+    const on = attr(a, "on");
+    if (on !== "") an.on = on;
+    const dur = intAttr(a, "for");
+    if (dur !== 0) an.for = dur;
+    return an;
+  }],
+  transition: ["transitions", (e) => {
+    const t: any = { ref: attr(e, "ref") };
+    for (const k of ["id", "after", "on", "ease"]) if (attr(e, k) !== "") t[k] = attr(e, k);
+    const to = propList(attr(e, "to"));
+    if (to) t.to = to;
+    const from = propList(attr(e, "from"));
+    if (from) t.from = from;
+    for (const k of ["ms", "delay", "loop"]) if (has(e, k)) t[k] = intAttr(e, k);
+    if (has(e, "yoyo")) t.yoyo = attr(e, "yoyo") === "true" || attr(e, "yoyo") === "1";
+    if (attr(e, "on-finish") !== "") t.onFinish = attr(e, "on-finish");
+    return t;
+  }],
+  state: ["states", (e) => {
+    const t: any = { ref: attr(e, "ref"), on: attr(e, "on"), set: {} };
+    for (const a of e.attrs) if (!STATE_OWN.has(a[0])) t.set[a[0]] = plainNumber(a[1]);
+    if (attr(e, "ease") !== "") t.ease = attr(e, "ease");
+    for (const k of ["ms", "delay"]) if (has(e, k)) t[k] = intAttr(e, k);
+    return t;
+  }],
+  "art-state": ["artStates", (e) => condition(e, { name: attr(e, "name") })],
+  play: ["plays", (e) => condition(e, { animation: attr(e, "animation") })],
+};
+const COLLECTED = ["parts", "hits", "animate", "transitions", "states", "artStates", "plays"];
+
+const SKIP = new Set(["on", "tokens", "token", "panels", "panel", "art", "column"]);
+
+type Lists = Record<string, any[]>;
+const newLists = (): Lists => Object.fromEntries(COLLECTED.map((k) => [k, [] as any[]]));
+const isCollected = (name: string): boolean => Object.prototype.hasOwnProperty.call(COLLECT, name);
+
+function collect(e: XElement, lists: Lists): boolean {
+  if (!isCollected(e.name)) return false;
+  const [list, make] = COLLECT[e.name];
+  lists[list].push(make(e));
+  return true;
+}
+
+function node(e: XElement, lists: Lists): any | null {
+  if (collect(e, lists)) return null;
+  if (SKIP.has(e.name)) {
+    // An <art> inside a node still carries its parts and animations.
+    if (e.name === "art") for (const ch of e.children) collect(ch, lists);
+    return null;
+  }
   const c: any = { w: e.name };
   const id = attr(e, "id");
   if (id !== "") c.id = id;
@@ -323,7 +447,7 @@ function node(e: XElement, depth: number, key: string): any | null {
   const raw: Record<string, string> = {};
   let nraw = 0;
   for (const a of e.attrs) {
-    if (a[0] === "id" || a[0] === "anchor") continue;
+    if (a[0] === "id" || a[0] === "anchor" || a[0] === "xmlns") continue;
     if (!(a[0] in raw)) nraw++;
     raw[a[0]] = a[1];
   }
@@ -339,7 +463,7 @@ function node(e: XElement, depth: number, key: string): any | null {
     if (ch.name === "column") cols.push({ key: attr(ch, "key"), title: attr(ch, "title") });
     else if (ch.name === "on") on.push(action(ch));
     else {
-      const k = node(ch, depth + 1, key);
+      const k = node(ch, lists);
       if (k) kids.push(k);
     }
   }
@@ -347,26 +471,6 @@ function node(e: XElement, depth: number, key: string): any | null {
   if (on.length) c.on = on;
   if (kids.length) c.children = kids;
   return c;
-}
-
-function hit(e: XElement, forDefs: boolean): any {
-  const h: any = { ref: attr(e, "ref") };
-  const value = attr(e, "value");
-  if (value !== "") h.value = value;
-  const key = attr(e, "key");
-  if (key !== "") h.key = key;
-  if (!forDefs) {
-    const hover = val(attr(e, "hover-fill"));
-    if (hover !== undefined) h.hoverFill = hover;
-    const down = attr(e, "down-scale");
-    if (down !== "") h.downScale = down;
-  }
-  const name = attr(e, "accessible-name");
-  if (name !== "") h.name = name;
-  const on: any[] = [];
-  for (const ch of e.children) if (ch.name === "on") on.push(action(ch));
-  if (on.length) h.on = on;
-  return h;
 }
 
 /**
@@ -380,23 +484,13 @@ function compileLayoutXML(root: XElement, source = "", fnv = ""): CLayout {
   let art = "";
   let tokens: Record<string, string> | null = null;
   let palettes: any = null;
-  const parts: any[] = [];
-  const hits: any[] = [];
-  const animates: any[] = [];
+  const lists = newLists();
   const screens: any[] = [];
-  const anim = (a: XElement) => {
-    const an: any = { ref: attr(a, "ref"), effect: attr(a, "effect") };
-    const when = val(attr(a, "when"));
-    if (when !== undefined) an.when = when;
-    const whenIn = fields(attr(a, "when-in"));
-    if (whenIn.length) an.whenIn = whenIn;
-    const period = intAttr(a, "period");
-    if (period !== 0) an.period = period;
-    animates.push(an);
-  };
   for (const c of root.children) {
-    if (c.name === "art") art = attr(c, "src");
-    else if (c.name === "palettes") {
+    if (c.name === "art") {
+      art = attr(c, "src");
+      for (const ch of c.children) collect(ch, lists);
+    } else if (c.name === "palettes") {
       const sets: Record<string, Record<string, string>> = {};
       const edge = new Set<string>();
       for (const ps of c.children) {
@@ -415,40 +509,24 @@ function compileLayoutXML(root: XElement, source = "", fnv = ""): CLayout {
     } else if (c.name === "tokens") {
       if (!tokens) tokens = {};
       for (const t of c.children) if (t.name === "token") tokens[attr(t, "name")] = attr(t, "value");
-    } else if (c.name === "animate") anim(c);
-    else if (c.name === "screen") {
+    } else if (c.name === "screen") {
       const s: any = { id: attr(c, "id") };
       const title = attr(c, "title");
       if (title !== "") s.title = title;
-      const textport = attr(c, "textport");
-      if (textport === "none") s.textport = "none";
+      if (attr(c, "textport") === "none") s.textport = "none";
       const rootNodes: any[] = [];
-      for (let j = 0; j < c.children.length; j++) {
-        const n = c.children[j];
-        if (n.name === "hit") hits.push(hit(n, false));
-        else if (n.name === "svg-part") {
-          const p: any = { ref: attr(n, "ref") };
-          const fill = val(attr(n, "fill"));
-          if (fill !== undefined) p.fill = fill;
-          const stroke = val(attr(n, "stroke"));
-          if (stroke !== undefined) p.stroke = stroke;
-          parts.push(p);
-        } else if (n.name === "animate") anim(n);
-        else {
-          const k = node(n, 0, "");
-          if (k) rootNodes.push(k);
-        }
+      for (const n of c.children) {
+        const k = node(n, lists);
+        if (k) rootNodes.push(k);
       }
       s.root = rootNodes;
       screens.push(s);
-    }
+    } else collect(c, lists);
   }
   if (art !== "") out.art = art;
   if (tokens && Object.keys(tokens).length) out.tokens = tokens;
   if (palettes) out.palettes = palettes;
-  if (parts.length) out.parts = parts;
-  if (hits.length) out.hits = hits;
-  if (animates.length) out.animate = animates;
+  for (const k of COLLECTED) if (lists[k].length) out[k] = lists[k];
   out.screens = screens;
   return out as CLayout;
 }
@@ -574,9 +652,13 @@ export function parseWidgetDefsXML(text: string, opts: { source?: string } = {})
         if (dv !== "") p.default = dv;
         props.push(p);
       } else if (c.name === "part") parts.push(defPart(c));
-      else if (c.name === "hit") hits.push(hit(c, true));
+      else if (c.name === "hit") hits.push(hit(c));
       else if (c.name === "repeat") {
         const r: any = { ref: attr(c, "ref"), rows: parseDefValue(attr(c, "rows")) };
+        for (const [from, to] of [["step-x", "stepX"], ["step-y", "stepY"]]) {
+          const n = Number(attr(c, from));
+          if (attr(c, from) !== "" && Number.isFinite(n)) r[to] = n;
+        }
         const rp: any[] = [];
         const on: any[] = [];
         for (const rc of c.children) {
@@ -596,4 +678,119 @@ export function parseWidgetDefsXML(text: string, opts: { source?: string } = {})
   }
   const ids = [...byId.keys()].sort();
   return { format: 1, kind: "widget-defs", source: opts.source || "", defs: ids.map((id) => byId.get(id)) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The widget catalogue (GMCP+ 3.2.15) and gmcp.xml (3.3.3).
+
+/**
+ * Parses a widget catalogue into the compiled form. A widget written without `<style>` has one style with the
+ * id `default`.
+ *
+ * @param text The `<widgets>` XML.
+ * @param opts `source`: the file path to record.
+ * @returns `{format, kind: "widget-catalogue", source, widgets}`.
+ * @throws {CairnError} `BAD_LAYOUT` for malformed XML or a root that is not `<widgets>`.
+ */
+export function parseCatalogueXML(text: string, opts: { source?: string } = {}): any {
+  const root = view(parseDOM(text));
+  if (root.name !== "widgets") throw new CairnError("BAD_LAYOUT", "root is not <widgets>");
+  const widgets: any[] = [];
+  const only = (e: XElement): any => {
+    for (const c of e.children) {
+      const n = node(c, newLists());
+      if (n) return n;
+    }
+    return null;
+  };
+  for (const w of root.children) {
+    if (w.name !== "widget") continue;
+    const out: any = { id: attr(w, "id"), name: attr(w, "name") };
+    if (attr(w, "group") !== "") out.group = attr(w, "group");
+    if (has(w, "default")) out.default = attr(w, "default") === "true" || attr(w, "default") === "1";
+    const places = fields(attr(w, "places"));
+    if (places.length) out.places = places;
+    if (attr(w, "zone") !== "") out.zone = attr(w, "zone");
+    const styles: any[] = [];
+    for (const st of w.children) {
+      if (st.name !== "style") continue;
+      const n = only(st);
+      const one: any = { id: attr(st, "id"), root: [n] };
+      if (attr(st, "name") !== "") one.name = attr(st, "name");
+      const requires = fields(attr(st, "requires"));
+      if (requires.length) one.requires = requires;
+      if (n) styles.push(one);
+    }
+    if (!styles.length) {
+      const n = only(w);
+      if (n) styles.push({ id: "default", root: [n] });
+    }
+    out.styles = styles;
+    if (styles.length) widgets.push(out);
+  }
+  return { format: 1, kind: "widget-catalogue", source: opts.source || "", widgets };
+}
+
+/**
+ * Parses a package's `gmcp.xml` into the compiled form of `gmcp.json`.
+ *
+ * @param text The `<gmcp>` XML.
+ * @param opts `compiledNames`: write file names ending `.json`, as a packing tool does. Without it the names
+ * are kept, for a client reading a package that has only the XML (3.3.3, the transition).
+ * @returns The compiled form.
+ * @throws {CairnError} `BAD_LAYOUT` for malformed XML or a root that is not `<gmcp>`.
+ */
+export function parseGmcpXML(text: string, opts: { compiledNames?: boolean } = {}): any {
+  const root = view(parseDOM(text));
+  if (root.name !== "gmcp") throw new CairnError("BAD_LAYOUT", "root is not <gmcp>");
+  const file = (path: string): string => (opts.compiledNames ? path.replace(/\.xml$/, ".json") : path);
+  const out: any = { format: 1, kind: "gmcp" };
+  const subscribe: string[] = [];
+  const views: any[] = [];
+  const panels: any[] = [];
+  const routes: any[] = [];
+  for (const c of root.children) {
+    if (c.name === "subscribe") subscribe.push(attr(c, "pkg"));
+    else if (c.name === "look") {
+      out.look = { id: attr(c, "id") };
+      if (attr(c, "title") !== "") out.look.title = attr(c, "title");
+    } else if (c.name === "widgets") out.widgets = file(attr(c, "file"));
+    else if (c.name === "widget-defs") out.widgetDefs = file(attr(c, "file"));
+    else if (c.name === "panels") {
+      for (const p of c.children) if (p.name === "panel") panels.push({ id: attr(p, "id"), title: attr(p, "title"), bind: attr(p, "bind") });
+    } else if (c.name === "routes") {
+      for (const r of c.children) {
+        if (r.name !== "route") continue;
+        const one: any = { kind: attr(r, "kind"), view: attr(r, "view") };
+        if (attr(r, "id") !== "") one.id = attr(r, "id");
+        if (attr(r, "region") !== "") one.region = attr(r, "region");
+        if (has(r, "priority")) one.priority = intAttr(r, "priority");
+        routes.push(one);
+      }
+    } else if (c.name === "views") {
+      for (const v of c.children) {
+        if (v.name !== "view") continue;
+        const one: any = { name: attr(v, "name"), layouts: [] as any[] };
+        const reads = fields(attr(v, "reads"));
+        if (reads.length) one.reads = reads;
+        for (const l of v.children) {
+          if (l.name !== "layout") continue;
+          const alt: any = { requires: fields(attr(l, "requires")) };
+          if (attr(l, "file") !== "") alt.file = file(attr(l, "file"));
+          else {
+            alt.layout = compileLayoutXML({ name: "layout", attrs: l.attrs, children: l.children });
+            delete alt.layout.source;
+          }
+          for (const k of ["kind", "audience", "for"]) if (attr(l, k) !== "") alt[k] = attr(l, k);
+          one.layouts.push(alt);
+        }
+        views.push(one);
+      }
+    }
+  }
+  if (subscribe.length) out.subscribe = subscribe;
+  if (views.length) out.views = views;
+  if (panels.length) out.panels = panels;
+  if (routes.length) out.routes = routes;
+  return out;
 }

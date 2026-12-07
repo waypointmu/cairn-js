@@ -77,6 +77,18 @@ Applies one filter to a value's text.
 export function applyFilter(f: string, v: string, present: boolean): string {
 ```
 
+## `filtered`
+
+*function*
+
+Applies filters to a value that was read: its text, then each filter in order.
+
+*Internal: not part of the public API.*
+
+```ts
+export function filtered(raw: unknown, filters: string[] = []): string {
+```
+
 ## `render`
 
 *function*

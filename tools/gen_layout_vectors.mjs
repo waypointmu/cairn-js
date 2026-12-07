@@ -13,7 +13,7 @@ const compile = (xml) => { const c = parser.layout.parseXML(xml); delete c.sourc
 
 const STATUS = { "Space.Ship.Status": { name: "SS Booty King", alert: "green", hull: { cur: 80, max: 100 } } };
 const defs = [{
-  id: "fspace.scope", fallback: "list", art: "art/widgets/scope.svg",
+  id: "fspace.scope", fallback: "list", art: "art/widgets/scope.mudart",
   props: [{ name: "contacts" }],
   parts: [{ ref: "caption", attrs: { text: { prop: "label" } } }],
   repeats: [{
@@ -62,7 +62,7 @@ add("fn-binding", H("fnb", `<screen id="s"><vbox id="root">
     steps: [{ data: STATUS }, { data: { "Space.Ship.Status": { name: "changed", alert: "green" } } }] });
 
 const palXML = H("pal", `
-  <art src="art/frame.svg"/>
+  <art src="art/frame.mudart"/>
   <tokens><token name="radius" value="22"/></tokens>
   <palettes by="{@Space.Ship.Status:alert}" default="green">
     <palette for="green"><token name="color.accent" value="#ff9900"/><token name="color.alert" value="#ff2a1f" edge="true"/></palette>
@@ -80,7 +80,7 @@ add("palette-degraded-art", palXML, { host: { art: false }, data: { "Space.Ship.
 add("palette-edge-mode", palXML, { host: { art: true }, recolour: "edge", data: { "Space.Ship.Status": { alert: "green" } }, steps: [{ data: { "Space.Ship.Status": { alert: "red" } } }] });
 add("palette-theme-state", palXML, { host: { art: true }, themeState: true, data: { "Space.Ship.Status": { alert: "green" } }, steps: [{ data: { "Space.Ship.Status": { alert: "red" } } }] });
 
-const hitXML = H("hits", `<art src="art/frame.svg"/>
+const hitXML = H("hits", `<art src="art/frame.mudart"/>
   <screen id="s">
     <svg-part ref="plain" fill="#ff0000"/>
     <hit ref="alert_pill" accessible-name="Alert level"><on event="click" cmd="alert.cycle"/></hit>
@@ -112,7 +112,7 @@ V[V.length - 1].views = { tactical: { layout: view("tactical", "T") }, flight: {
 add("animate-when", H("anim", `<animate ref="pulse_me" effect="pulse" when="{fn:onRed}" period="1000"/><screen id="s"><vbox id="root"><label id="pulse_me" text="ALERT"/></vbox></screen>`),
   { host: { anim: true }, data: STATUS, fns: { onRed: { eq: [{ get: "Space.Ship.Status:alert" }, "red"] } },
     steps: [{ data: { "Space.Ship.Status": { alert: "red" } } }, { data: { "Space.Ship.Status": { alert: "red" } } }, { data: { "Space.Ship.Status": { alert: "green" } } }] });
-add("animate-art-group", H("anima", `<art src="art/frame.svg"/><animate ref="alert_edge" effect="pulse" when="{fn:onRed}" period="1000"/><screen id="s"><label anchor="t1" text="x"/></screen>`),
+add("animate-art-group", H("anima", `<art src="art/frame.mudart"/><animate ref="alert_edge" effect="pulse" when="{fn:onRed}" period="1000"/><screen id="s"><label anchor="t1" text="x"/></screen>`),
   { host: { art: true }, data: STATUS, fns: { onRed: { eq: [{ get: "Space.Ship.Status:alert" }, "red"] } }, steps: [{ data: { "Space.Ship.Status": { alert: "red" } } }, { data: { "Space.Ship.Status": { alert: "green" } } }] });
 
 add("fallback-widgets", H("fb", `<screen id="s"><vbox id="root">
@@ -159,10 +159,26 @@ add("template-actions", H("tact", `<screen id="s"><button id="b" text="go {@Nav:
 </button></screen>`), { host: { expr: FULL }, data: tplData, steps: [{ event: { node: "tact:b", name: "click" } }, { data: { "Space.Ship.Status": { name: "Kirk", alert: "red", hull: { cur: 12.5, max: 20 } } } }, { event: { node: "tact:b", name: "click" } }] });
 add("animate-when-in", H("wi", `<animate ref="pulse_me" effect="pulse" when="{@Space.Ship.Status:alert}" when-in="yellow red" period="1000"/><screen id="s"><vbox id="root"><label id="pulse_me" text="ALERT"/></vbox></screen>`),
   { host: { anim: true }, data: STATUS, steps: [{ data: { "Space.Ship.Status": { alert: "Yellow" } } }, { data: { "Space.Ship.Status": { alert: "RED" } } }, { data: { "Space.Ship.Status": { alert: "green" } } }, { data: { "Space.Ship.Status": { alert: "red" } } }, { data: { "Space.Ship.Status": {} } }] });
-add("animate-when-in-art", H("wia", `<art src="art/frame.svg"/><animate ref="alert_edge" effect="pulse" when="{@Space.Ship.Status:alert}" when-in="yellow red" period="1000"/><screen id="s"><label anchor="t1" text="x"/></screen>`),
+add("animate-when-in-art", H("wia", `<art src="art/frame.mudart"/><animate ref="alert_edge" effect="pulse" when="{@Space.Ship.Status:alert}" when-in="yellow red" period="1000"/><screen id="s"><label anchor="t1" text="x"/></screen>`),
   { host: { art: true }, data: STATUS, steps: [{ data: { "Space.Ship.Status": { alert: "red" } } }, { data: { "Space.Ship.Status": { alert: "green" } } }] });
 const navChrome = compile(H("navc", `<screen id="s"><vbox id="root"><label id="ttl" text="{@Nav:active.title|upper} VIEW"/><label id="nm" text="{@Nav:active.name}"/><slot region="main"/></vbox></screen>`));
 V.push({ name: "nav-active", layout: navChrome, host: { expr: FULL }, views: { tactical: { layout: view("tactical", "T") }, flight: { layout: view("flight", "F") } }, steps: [{ show: "tactical" }, { show: "flight" }, { show: "nowhere" }] });
+
+// ---- the rules of ADR 0001: map, row filters, repeat steps, show in a slot's region ----
+add("template-map", H("mapt", `<tokens><token name="color.ok" value="#00ff00"/><token name="color.alert" value="#ff0000"/></tokens><palettes by="{@Space.Ship.Status:none}" default="d"><palette for="d"/></palettes><screen id="s"><vbox id="root">
+  <label id="word" text="{@Space.Ship.Status:alert|map:green=ALL CLEAR,red=STATIONS,*=?}"/>
+  <label id="colour" text="{@Space.Ship.Status:alert|map:green=@color.ok,*=@color.alert}"/>
+</vbox></screen>`), { host: { expr: FULL }, data: STATUS, steps: [{ data: { "Space.Ship.Status": { alert: "red" } } }, { data: { "Space.Ship.Status": { alert: "odd" } } }] });
+const stepDefs = [{
+  id: "ex.lamps", fallback: "list", art: "art/lamps.mudart", props: [{ name: "rows" }],
+  repeats: [{ ref: "lamp", rows: { prop: "rows" }, stepY: 24, parts: [{ attrs: { fill: { row: "state", filters: ["map:ok=#0f0,*=#f80"] } } }, { ref: "lamp-name", attrs: { text: { row: "name", filters: ["upper"] } } }] }],
+  hits: [{ ref: "frame", hoverFill: "#fff", downScale: "0.97" }],
+}];
+add("widgetdef-steps", H("steps", `<screen id="s"><ex.lamps id="l" rows="{@Room.Lamps:rows}"/></screen>`),
+  { host: { art: true }, defs: stepDefs, data: { "Room.Lamps": { rows: [{ name: "a", state: "ok" }, { name: "b", state: "bad" }] } }, steps: [] });
+V.push({ name: "slot-show-from-view", layout: compile(H("reg", `<screen id="s"><slot region="side"/></screen>`)),
+  views: { one: { layout: compile(H("one", `<screen id="s"><button id="next" text="NEXT"><on event="click" show="two"/></button></screen>`)) }, two: { layout: view("two", "TWO") } },
+  steps: [{ show: "one" }, { event: { node: "one:next", name: "click" } }] });
 
 mkdirSync(new URL("../tests/vectors/layout/", import.meta.url), { recursive: true });
 for (const v of V) {

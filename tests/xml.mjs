@@ -1,7 +1,7 @@
-// XML layer 2 tests: layout XML -> compiled form, against the vectors the Go reference compiler produced.
+// XML layer 2 tests: layout XML -> compiled form, against the shared vectors (tools/gen_xml_vectors.mjs).
 // Run: node tests/xml.mjs   (after: GOWORK=off go run ./tools/build wpmu)
 // Vectors: tests/vectors/xml/*.json. Kinds: (default) {name, xml, expect: CLayout}; "loadSource" {name, xml?,
-// compiled?, expectSource}; "error" {name, xml, expectError: {code, line?, col?}}.
+// compiled?, expectSource}; "defs", "catalogue" and "gmcp" {name, xml, expect}; "error" {name, xml, expectError: {code, line?, col?}}.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 
@@ -41,6 +41,11 @@ for (const f of files) {
     const { source: _a, ...want } = v.expect;
     const { source: _b, ...have } = got;
     assert.deepStrictEqual(have, want, `${v.name}: widget definitions differ from the reference compiler`);
+  } else if (kind === "catalogue" || kind === "gmcp") {
+    const got = kind === "gmcp" ? cairn.layout.parseGmcpXML(v.xml, { compiledNames: true }) : cairn.layout.parseCatalogueXML(v.xml);
+    const { source: _a, ...want } = v.expect;
+    const { source: _b, ...have } = got;
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(have)), want, `${v.name}: compiled form`);
   } else if (kind === "loadSource") {
     const l = cairn.layout.loadSource({ xml: v.xml, compiled: v.compiled });
     assert.equal(l.source, v.expectSource, `${v.name}: source`);
@@ -57,13 +62,13 @@ for (const f of files) {
 console.log(`xml: ${n} vectors ok`);
 if (process.env.TIMINGS) for (const [name, len, ms] of timings) console.log(`  ${name}: ${len} chars, ${ms.toFixed(2)} ms`);
 
-// --- a host with its own layout reader (abi.layout.parse) is used when there is XML
+// --- a host with its own layout reader (abi.layout.parse) is used when there is XML and no compiled form
 {
   const parse = () => ({ format: 1, kind: "layout", id: "from-native", version: "1", screens: [{ id: "s", root: [{ w: "label", props: { text: "n" } }] }] });
   const raw = new Proxy(recorder("raw"), { get: (t, k) => (k === "layout" ? { parse } : t[k]) });
   globalThis.wpmu = { ui: { _raw: raw }, log: { error() {}, warn() {}, info() {} } };
   const c2 = await import(new URL("../dist/cairn.wpmu.js?native" + Math.random(), import.meta.url));
-  const l = c2.layout.loadSource({ xml: "<layout id='x'/>", compiled: { format: 1, kind: "layout", id: "c", screens: [{ id: "s", root: [] }] } });
+  const l = c2.layout.loadSource({ xml: "<layout id='x'/>" });
   assert.equal(l.source, "native");
   assert.equal(l.id, "from-native");
   // without XML there is nothing to parse: the compiled form is used

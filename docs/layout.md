@@ -24,22 +24,15 @@ XML text --cairn.xml.parse--> neutral DOM --cairn.layout.fromDOM--> compiled lay
 
 The compiled form is plain JSON. A package may ship it beside the XML (layout compiler output), or only the XML.
 
-## 2. `loadSource`: native, compiled or parsed
+## 2. `loadSource`: compiled, native or parsed
 
 ```js
 const layout = cairn.layout.loadSource({ xml, compiled }, opts);
-layout.source;   // "native" | "compiled" | "parsed"
 ```
 
-1. **native**: the XML is given and the host has its own layout reader (`abi.layout.parse`, *proposed ABI*;
-   WaypointMU's engine already reads layout XML for `wpmu.ui.load`).
-2. **compiled**: only the compiled form is given, or both are given and the compiled form's `sourceFnv` equals the
-   FNV-1a (32 bit, over the UTF-8 bytes of the XML, 8 lower-case hex digits, `cairn.layout.fnv1a`) of the XML. The
-   compiled form is current.
-3. **parsed**: otherwise the XML is parsed in script. A compiled form whose hash differs, or has none, is ignored:
-   the XML was edited by hand since it was compiled.
-
-The hash detects staleness only. Integrity is the package signature (GMCP+ 3.3.6).
+The compiled form is used when there is one, and the XML beside it is ignored (GMCP+ 3.3.3). With XML alone, the
+host's reader (`abi.layout.parse`) is used if it has one, else the XML is parsed in script. `layout.source` says
+which: `"compiled"`, `"native"` or `"parsed"`.
 
 ## 3. The neutral DOM (layer 1)
 
@@ -106,8 +99,8 @@ An **action**: `{ event, cmd?, args?, set?, to?, show?, emit? }`; in `args`, eve
 value object. Widget definitions compile to `{format, kind:"widget-defs", source, defs:[...]}` (section 8).
 
 A screen with no nodes has `"root": []`, and a layout with no screen has `"screens": []`. A screen whose XML says
-`textport="none"` carries `"textport": "none"` (the field is omitted otherwise); the loader refuses to `mount` such a
-layout outside a slot (`TEXTPORT_REQUIRED`, section 9).
+`textport="none"` carries `"textport": "none"` (the field is omitted otherwise); such a layout mounted outside a slot
+is drawn all the same, and `TEXTPORT_NONE` is reported (section 9).
 
 The binding syntax, exactly: `{@pkg:path}` (pkg has no `:` or `}`; the path may be empty), `{fn:name}` (a
 JavaScript-style identifier), `{$event.a.b}`, `@color.x` or `@x` (no space, brace or colon; `@color.` takes anything),
@@ -262,7 +255,7 @@ reason = "not_implemented" }` and a log warning `cairn.layout: <CODE> <subject>`
 | `DUPLICATE_ID` | layout:id | a repeated id; the later node was given another |
 | `LAYOUT_NO_ID` | `layout` | the layout had no id; one was made (on every host) |
 | `LAYOUT_NO_SCREEN` | layout id | no screen: an empty window |
-| `TEXTPORT_NONE` | layout id | a `textport="none"` screen mounted outside a slot; the engine draws the text pane itself |
+| `TEXTPORT_NONE` | layout id | a `textport="none"` screen mounted outside a slot; the client supplies the text pane |
 | `THEME_STATE_DROPPED` | palette name | the theme has no state of that name |
 | `EFFECT_UNKNOWN` | effect | not one of the six standard effects (on every host) |
 | `EFFECT_NO_TARGET` | ref | neither a node nor a part of the drawing has that name |
@@ -271,13 +264,31 @@ reason = "not_implemented" }` and a log warning `cairn.layout: <CODE> <subject>`
 An unknown widget is reported as before (`kind = "widget"`, `unsupported_widget`); one with children becomes a column
 of them. Art that cannot be shown is `feature art`.
 
+## The compiled form and the rules of GMCP+ ADR 0001
+
+Both libraries do the same; the shared vectors check it.
+
+| Rule | Behaviour |
+|---|---|
+| Carried members | `transitions`, `states`, `artStates`, `plays`, an animate's `on` and `for`, an action's `sound`, a repeat's `stepX` and `stepY`, a definition hit's `hoverFill` and `downScale`. `hit`, `svg-part`, `animate` and the others are collected wherever the XML puts them, a node or `<art>` included. |
+| Filters | `map:KEY=VALUE,...,*=VALUE` joins the closed set. `{@row:}` and `{@prop:}` take filters. `{@row:}` in an action stays text: the row arrives as `$event.value`. |
+| `repeat` | `step-x` and `step-y` offset each copy, in art units. |
+| `art-state`, `play` | Set a state of a compiled drawing, or run one of its animations, while the condition holds. |
+| Conditions | `true`, or a number other than zero (as text too); with `when-in`, one of the words, ignoring case. |
+| Transitions, states | A transition on `show` runs at mount. Other triggers and `<state>` are not run, and are reported. |
+| `sound` | `opts.sound(cue)`; without it, reported. |
+| `show` | Fills the slot's region; from a view drawn in a slot, that slot. A layout with neither only calls `onShow`. |
+| `textport="none"` | Never refused: mounted outside a slot it reports `TEXTPORT_NONE`. A layout with no screen is drawn empty. |
+| Other files | `parseCatalogueXML` and `parseGmcpXML` give the compiled catalogue and `gmcp.json`. |
+| Engine support | A filtered value is bound to the host's own expression functions where it lists them (`fmt`, `si`, `upper`, `lower`); `map` is computed by the library. Packages' routes, places, widget catalogue and the player's choices are the client's: cairn does not do them. |
+
 ## 9. Slots and views
 
 `<slot region="main"/>` is a `Slot` (a column container). `layout.show(view)` loads the view's layout from `opts.views[view]`
 (`CLayout` or `{layout, fns}`; once, then kept), fills every slot whose region is `main`, republishes `Nav` (`views: [{name,
 title, active}]`, and `active: {name, title}` for the shown view; no `active` when the view is not in `opts.views`) and calls
-`opts.onShow(view)`. A `show` action does the same. A screen with `textport="none"` may only be
-drawn in a slot: `mount` of such a layout elsewhere raises `TEXTPORT_REQUIRED`.
+`opts.onShow(view)`. A `show` action does the same. A screen with `textport="none"` mounted
+outside a slot is not refused: `TEXTPORT_NONE` is reported and the client supplies the text pane.
 
 ## 9a. Filters, templates and `when-in` (amendment A11, proposal)
 
@@ -322,9 +333,7 @@ SHLD {@Space.Ship.Status:shields_pct|%d|default:-}%
 absent, the base set of the engine's native language (`waypointmu/ui/expr.go`) is assumed: `min max round floor ceil abs
 pct str upper lower len`. That set has no `fmt` or `si`, so on such an engine `upper`, `lower`, `%d` and `default:` are
 native and `%.Nf` and `si:` run in script. A newer engine lists `fmt`, `si`, `has` and `coalesce` too, and all of them are
-native there (vectors `template-base-host`, `template-native`, `template-degraded`). Note that the engine's `si` (CMCP
-spec, three significant digits) and the reference preview's `si:` (one decimal) can differ in digits for some values;
-the script path follows the preview.
+native there (vectors `template-base-host`, `template-native`, `template-degraded`). `si:` gives one decimal, in script and in the engine.
 
 **`when-in`.** `<animate when="{@p:x}" when-in="a b">` plays while the bound value, as text and ignoring case, is one of the
 listed strings (a missing value never matches); without `when-in`, `when` is true/non-zero as before (vectors

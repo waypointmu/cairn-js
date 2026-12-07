@@ -85,10 +85,11 @@ assert.deepEqual(L.defineWidgets({ defs: [{ id: "a.b", art: "x.svg" }] }), ["a.b
 assert.deepEqual(L.widgetDefs(), ["a.b"]);
 assert.deepEqual(L.defineWidgets('<widget-defs format="1"><widget-def id="z.y" fallback="list"><art src="y.svg"/></widget-def></widget-defs>'), ["z.y"]);
 
-// textport="none": a screen without a textport may only be drawn in a slot
+// textport="none" outside a slot is mounted all the same (a screen is never refused)
 const none = { format: 1, kind: "layout", id: "none", screens: [{ id: "s", textport: "none", root: [{ w: "label", props: { text: "x" } }] }] };
 const win = c.wm.window({ id: "w2" });
-assert.throws(() => L.load(none).mount(win), (e) => e.code === "TEXTPORT_REQUIRED");
+assert.doesNotThrow(() => L.load(none).mount(win));
+assert.doesNotThrow(() => L.load({ format: 1, kind: "layout", id: "x", screens: [] }));
 assert.doesNotThrow(() => L.slot().fill(L.load(none)));
 const parsed = L.parseXML('<layout id="n"><screen id="s" textport="none"><label text="x"/></screen></layout>');
 assert.equal(parsed.screens[0].textport, "none");

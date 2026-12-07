@@ -111,6 +111,16 @@ export function siFormat(x: number, unit: string): string {
 export function applyFilter(f: string, v: string, present: boolean): string {
   if (f === "upper") return v.toUpperCase();
   if (f === "lower") return v.toLowerCase();
+  if (f.startsWith("map:")) {
+    let other = "";
+    for (const pair of f.slice(4).split(",")) {
+      const c = pair.indexOf("=");
+      if (c < 0) continue;
+      if (pair.slice(0, c) === v) return pair.slice(c + 1);
+      if (pair.slice(0, c) === "*") other = pair.slice(c + 1);
+    }
+    return other;
+  }
   if (f === "%d") {
     const x = parseFloat64(v);
     return x === null ? v : String(Math.sign(x) * Math.round(Math.abs(x)) || 0);
@@ -125,6 +135,17 @@ export function applyFilter(f: string, v: string, present: boolean): string {
   }
   if (f.startsWith("default:")) return !present || v === "" ? f.slice(8) : v;
   return v;
+}
+
+/**
+ * Applies filters to a value that was read: its text, then each filter in order.
+ * @internal
+ */
+export function filtered(raw: unknown, filters: string[] = []): string {
+  const present = raw !== undefined && raw !== null;
+  let s = present ? valueText(raw) : "";
+  for (const f of filters) s = applyFilter(f, s, present);
+  return s;
 }
 
 /**

@@ -204,7 +204,7 @@ var CairnUnsupported = class extends CairnError {
 };
 
 // src/version.ts
-var version = "0.9.4";
+var version = "0.9.5";
 var abiVersion = 18;
 var requiresEngine = ">=0.1.0-beta9";
 if (abi.version !== abiVersion) {
@@ -3331,6 +3331,7 @@ function trim(s) {
 var FILTER_DEC = /^%\.[0-6]f$/;
 var FILTER_SI = /^si:[A-Za-z/]{1,8}$/;
 function validFilter(f) {
+  if (f.startsWith("map:")) return f.slice(4).split(",").every((p) => /^[^=|{}]*=[^=|{}]*$/.test(p));
   return f === "upper" || f === "lower" || f === "%d" || FILTER_DEC.test(f) || FILTER_SI.test(f) || f.startsWith("default:");
 }
 function parseTemplate(s) {
@@ -3423,17 +3424,32 @@ function parseDefValue(s) {
   const n = t.length;
   if (n > 7 && t.charCodeAt(0) === 123 && t.charCodeAt(n - 1) === 125) {
     const inner = t.slice(1, n - 1);
-    if (inner.startsWith("@prop:") && inner.length > 6 && inner.indexOf("}") === -1) return { prop: inner.slice(6) };
-    if (inner.startsWith("@row:") && inner.length > 5 && inner.indexOf("}") === -1) return { row: inner.slice(5) };
+    const kind = inner.startsWith("@prop:") ? "prop" : inner.startsWith("@row:") ? "row" : "";
+    if (kind && inner.indexOf("}") === -1 && inner.indexOf("{") === -1) {
+      const [field, ...filters] = inner.slice(kind.length + 2).split("|");
+      if (!filters.every(validFilter)) return s;
+      const out = { [kind]: field };
+      if (filters.length) out.filters = filters;
+      if (field !== "") return out;
+    }
   }
-  return parseValue(s);
+  const v = parseValue(s);
+  const own = (x) => !!x && typeof x === "object" && !!x.bind && (x.bind.pkg === "row" || x.bind.pkg === "prop");
+  if (typeof v === "object" && (own(v) || (v.tpl || []).some(own))) return s;
+  return v;
+}
+function actionValue(s) {
+  const p = parseValue(s);
+  const row = (x) => !!x && typeof x === "object" && !!x.bind && x.bind.pkg === "row";
+  if (typeof p === "object" && (row(p) || (p.tpl || []).some(row))) return s;
+  return p;
 }
 function isValueObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 function walkArgs(v) {
   if (typeof v === "string") {
-    const p = parseValue(v);
+    const p = actionValue(v);
     return typeof p === "string" ? v : p;
   }
   if (Array.isArray(v)) return v.map(walkArgs);
@@ -3447,7 +3463,7 @@ function walkArgs(v) {
 function compileArgs(raw2) {
   const t = trim(raw2);
   if (t === "") return void 0;
-  const whole = parseValue(t);
+  const whole = actionValue(t);
   if (typeof whole !== "string" && (whole.fn !== void 0 || whole.bind && !whole.filters)) return whole;
   let j;
   try {
@@ -3500,16 +3516,109 @@ function action(e) {
   const set = attr(e, "set");
   if (set !== "") a.set = set;
   const to = attr(e, "to");
-  if (to !== "") a.to = parseValue(to);
+  if (to !== "") a.to = actionValue(to);
   const show2 = attr(e, "show");
-  if (show2 !== "") a.show = parseValue(show2);
+  if (show2 !== "") a.show = actionValue(show2);
   const emit = attr(e, "emit");
   if (emit !== "") a.emit = emit;
+  const sound = attr(e, "sound");
+  if (sound !== "") a.sound = sound;
   return a;
 }
-var SKIP = /* @__PURE__ */ new Set(["on", "transition", "state", "animate", "tokens", "token", "panels", "panel", "svg-part", "art", "column"]);
-function node(e, depth, key) {
-  if (SKIP.has(e.name)) return null;
+var has = (e, name) => e.attrs.some((a) => a[0] === name);
+var plainNumber = (s) => /^-?\d+$/.test(s) || /^-?\d*\.\d+$/.test(s) ? Number(s) : s;
+function propList(s) {
+  const out = {};
+  for (const item of s.split(",")) {
+    const c = item.indexOf(":");
+    const k = c < 0 ? "" : item.slice(0, c).trim();
+    if (k !== "") out[k] = plainNumber(item.slice(c + 1).trim());
+  }
+  return Object.keys(out).length ? out : void 0;
+}
+function condition(a, into) {
+  const when = val(attr(a, "when"));
+  if (when !== void 0) into.when = when;
+  const whenIn = fields(attr(a, "when-in"));
+  if (whenIn.length) into.whenIn = whenIn;
+  return into;
+}
+function hit(e) {
+  const h = { ref: attr(e, "ref") };
+  const value = attr(e, "value");
+  if (value !== "") h.value = value;
+  const key = attr(e, "key");
+  if (key !== "") h.key = key;
+  const hover = val(attr(e, "hover-fill"));
+  if (hover !== void 0) h.hoverFill = hover;
+  const down = attr(e, "down-scale");
+  if (down !== "") h.downScale = down;
+  const name = attr(e, "accessible-name");
+  if (name !== "") h.name = name;
+  const on = [];
+  for (const ch of e.children) if (ch.name === "on") on.push(action(ch));
+  if (on.length) h.on = on;
+  return h;
+}
+var STATE_OWN = /* @__PURE__ */ new Set(["ref", "on", "ms", "ease", "delay", "xmlns"]);
+var COLLECT = {
+  hit: ["hits", hit],
+  "svg-part": ["parts", (n) => {
+    const p = { ref: attr(n, "ref") };
+    const fill = val(attr(n, "fill"));
+    if (fill !== void 0) p.fill = fill;
+    const stroke = val(attr(n, "stroke"));
+    if (stroke !== void 0) p.stroke = stroke;
+    return p;
+  }],
+  animate: ["animate", (a) => {
+    const an = condition(a, { ref: attr(a, "ref"), effect: attr(a, "effect") });
+    const period = intAttr(a, "period");
+    if (period !== 0) an.period = period;
+    const on = attr(a, "on");
+    if (on !== "") an.on = on;
+    const dur = intAttr(a, "for");
+    if (dur !== 0) an.for = dur;
+    return an;
+  }],
+  transition: ["transitions", (e) => {
+    const t = { ref: attr(e, "ref") };
+    for (const k of ["id", "after", "on", "ease"]) if (attr(e, k) !== "") t[k] = attr(e, k);
+    const to = propList(attr(e, "to"));
+    if (to) t.to = to;
+    const from2 = propList(attr(e, "from"));
+    if (from2) t.from = from2;
+    for (const k of ["ms", "delay", "loop"]) if (has(e, k)) t[k] = intAttr(e, k);
+    if (has(e, "yoyo")) t.yoyo = attr(e, "yoyo") === "true" || attr(e, "yoyo") === "1";
+    if (attr(e, "on-finish") !== "") t.onFinish = attr(e, "on-finish");
+    return t;
+  }],
+  state: ["states", (e) => {
+    const t = { ref: attr(e, "ref"), on: attr(e, "on"), set: {} };
+    for (const a of e.attrs) if (!STATE_OWN.has(a[0])) t.set[a[0]] = plainNumber(a[1]);
+    if (attr(e, "ease") !== "") t.ease = attr(e, "ease");
+    for (const k of ["ms", "delay"]) if (has(e, k)) t[k] = intAttr(e, k);
+    return t;
+  }],
+  "art-state": ["artStates", (e) => condition(e, { name: attr(e, "name") })],
+  play: ["plays", (e) => condition(e, { animation: attr(e, "animation") })]
+};
+var COLLECTED = ["parts", "hits", "animate", "transitions", "states", "artStates", "plays"];
+var SKIP = /* @__PURE__ */ new Set(["on", "tokens", "token", "panels", "panel", "art", "column"]);
+var newLists = () => Object.fromEntries(COLLECTED.map((k) => [k, []]));
+var isCollected = (name) => Object.prototype.hasOwnProperty.call(COLLECT, name);
+function collect(e, lists) {
+  if (!isCollected(e.name)) return false;
+  const [list, make] = COLLECT[e.name];
+  lists[list].push(make(e));
+  return true;
+}
+function node(e, lists) {
+  if (collect(e, lists)) return null;
+  if (SKIP.has(e.name)) {
+    if (e.name === "art") for (const ch of e.children) collect(ch, lists);
+    return null;
+  }
   const c = { w: e.name };
   const id = attr(e, "id");
   if (id !== "") c.id = id;
@@ -3518,7 +3627,7 @@ function node(e, depth, key) {
   const raw2 = {};
   let nraw = 0;
   for (const a of e.attrs) {
-    if (a[0] === "id" || a[0] === "anchor") continue;
+    if (a[0] === "id" || a[0] === "anchor" || a[0] === "xmlns") continue;
     if (!(a[0] in raw2)) nraw++;
     raw2[a[0]] = a[1];
   }
@@ -3534,7 +3643,7 @@ function node(e, depth, key) {
     if (ch.name === "column") cols.push({ key: attr(ch, "key"), title: attr(ch, "title") });
     else if (ch.name === "on") on.push(action(ch));
     else {
-      const k = node(ch, depth + 1, key);
+      const k = node(ch, lists);
       if (k) kids.push(k);
     }
   }
@@ -3543,25 +3652,6 @@ function node(e, depth, key) {
   if (kids.length) c.children = kids;
   return c;
 }
-function hit(e, forDefs) {
-  const h = { ref: attr(e, "ref") };
-  const value = attr(e, "value");
-  if (value !== "") h.value = value;
-  const key = attr(e, "key");
-  if (key !== "") h.key = key;
-  if (!forDefs) {
-    const hover = val(attr(e, "hover-fill"));
-    if (hover !== void 0) h.hoverFill = hover;
-    const down = attr(e, "down-scale");
-    if (down !== "") h.downScale = down;
-  }
-  const name = attr(e, "accessible-name");
-  if (name !== "") h.name = name;
-  const on = [];
-  for (const ch of e.children) if (ch.name === "on") on.push(action(ch));
-  if (on.length) h.on = on;
-  return h;
-}
 function compileLayoutXML(root, source = "", fnv = "") {
   if (root.name !== "layout") throw new CairnError("BAD_LAYOUT", `${source || "layout"}: root is not <layout>`);
   const out = { format: 1, kind: "layout", id: attr(root, "id"), version: attr(root, "version"), source };
@@ -3569,23 +3659,13 @@ function compileLayoutXML(root, source = "", fnv = "") {
   let art2 = "";
   let tokens = null;
   let palettes = null;
-  const parts = [];
-  const hits = [];
-  const animates = [];
+  const lists = newLists();
   const screens2 = [];
-  const anim2 = (a) => {
-    const an = { ref: attr(a, "ref"), effect: attr(a, "effect") };
-    const when = val(attr(a, "when"));
-    if (when !== void 0) an.when = when;
-    const whenIn = fields(attr(a, "when-in"));
-    if (whenIn.length) an.whenIn = whenIn;
-    const period = intAttr(a, "period");
-    if (period !== 0) an.period = period;
-    animates.push(an);
-  };
   for (const c of root.children) {
-    if (c.name === "art") art2 = attr(c, "src");
-    else if (c.name === "palettes") {
+    if (c.name === "art") {
+      art2 = attr(c, "src");
+      for (const ch of c.children) collect(ch, lists);
+    } else if (c.name === "palettes") {
       const sets = {};
       const edge = /* @__PURE__ */ new Set();
       for (const ps of c.children) {
@@ -3604,40 +3684,24 @@ function compileLayoutXML(root, source = "", fnv = "") {
     } else if (c.name === "tokens") {
       if (!tokens) tokens = {};
       for (const t of c.children) if (t.name === "token") tokens[attr(t, "name")] = attr(t, "value");
-    } else if (c.name === "animate") anim2(c);
-    else if (c.name === "screen") {
+    } else if (c.name === "screen") {
       const s = { id: attr(c, "id") };
       const title = attr(c, "title");
       if (title !== "") s.title = title;
-      const textport = attr(c, "textport");
-      if (textport === "none") s.textport = "none";
+      if (attr(c, "textport") === "none") s.textport = "none";
       const rootNodes = [];
-      for (let j = 0; j < c.children.length; j++) {
-        const n = c.children[j];
-        if (n.name === "hit") hits.push(hit(n, false));
-        else if (n.name === "svg-part") {
-          const p = { ref: attr(n, "ref") };
-          const fill = val(attr(n, "fill"));
-          if (fill !== void 0) p.fill = fill;
-          const stroke = val(attr(n, "stroke"));
-          if (stroke !== void 0) p.stroke = stroke;
-          parts.push(p);
-        } else if (n.name === "animate") anim2(n);
-        else {
-          const k = node(n, 0, "");
-          if (k) rootNodes.push(k);
-        }
+      for (const n of c.children) {
+        const k = node(n, lists);
+        if (k) rootNodes.push(k);
       }
       s.root = rootNodes;
       screens2.push(s);
-    }
+    } else collect(c, lists);
   }
   if (art2 !== "") out.art = art2;
   if (tokens && Object.keys(tokens).length) out.tokens = tokens;
   if (palettes) out.palettes = palettes;
-  if (parts.length) out.parts = parts;
-  if (hits.length) out.hits = hits;
-  if (animates.length) out.animate = animates;
+  for (const k of COLLECTED) if (lists[k].length) out[k] = lists[k];
   out.screens = screens2;
   return out;
 }
@@ -3703,9 +3767,13 @@ function parseWidgetDefsXML(text, opts = {}) {
         if (dv !== "") p.default = dv;
         props.push(p);
       } else if (c.name === "part") parts.push(defPart(c));
-      else if (c.name === "hit") hits.push(hit(c, true));
+      else if (c.name === "hit") hits.push(hit(c));
       else if (c.name === "repeat") {
         const r = { ref: attr(c, "ref"), rows: parseDefValue(attr(c, "rows")) };
+        for (const [from2, to] of [["step-x", "stepX"], ["step-y", "stepY"]]) {
+          const n = Number(attr(c, from2));
+          if (attr(c, from2) !== "" && Number.isFinite(n)) r[to] = n;
+        }
         const rp = [];
         const on = [];
         for (const rc of c.children) {
@@ -3725,6 +3793,98 @@ function parseWidgetDefsXML(text, opts = {}) {
   }
   const ids = [...byId.keys()].sort();
   return { format: 1, kind: "widget-defs", source: opts.source || "", defs: ids.map((id) => byId.get(id)) };
+}
+function parseCatalogueXML(text, opts = {}) {
+  const root = view(parse(text));
+  if (root.name !== "widgets") throw new CairnError("BAD_LAYOUT", "root is not <widgets>");
+  const widgets = [];
+  const only = (e) => {
+    for (const c of e.children) {
+      const n = node(c, newLists());
+      if (n) return n;
+    }
+    return null;
+  };
+  for (const w of root.children) {
+    if (w.name !== "widget") continue;
+    const out = { id: attr(w, "id"), name: attr(w, "name") };
+    if (attr(w, "group") !== "") out.group = attr(w, "group");
+    if (has(w, "default")) out.default = attr(w, "default") === "true" || attr(w, "default") === "1";
+    const places = fields(attr(w, "places"));
+    if (places.length) out.places = places;
+    if (attr(w, "zone") !== "") out.zone = attr(w, "zone");
+    const styles = [];
+    for (const st of w.children) {
+      if (st.name !== "style") continue;
+      const n = only(st);
+      const one = { id: attr(st, "id"), root: [n] };
+      if (attr(st, "name") !== "") one.name = attr(st, "name");
+      const requires = fields(attr(st, "requires"));
+      if (requires.length) one.requires = requires;
+      if (n) styles.push(one);
+    }
+    if (!styles.length) {
+      const n = only(w);
+      if (n) styles.push({ id: "default", root: [n] });
+    }
+    out.styles = styles;
+    if (styles.length) widgets.push(out);
+  }
+  return { format: 1, kind: "widget-catalogue", source: opts.source || "", widgets };
+}
+function parseGmcpXML(text, opts = {}) {
+  const root = view(parse(text));
+  if (root.name !== "gmcp") throw new CairnError("BAD_LAYOUT", "root is not <gmcp>");
+  const file = (path) => opts.compiledNames ? path.replace(/\.xml$/, ".json") : path;
+  const out = { format: 1, kind: "gmcp" };
+  const subscribe = [];
+  const views = [];
+  const panels = [];
+  const routes = [];
+  for (const c of root.children) {
+    if (c.name === "subscribe") subscribe.push(attr(c, "pkg"));
+    else if (c.name === "look") {
+      out.look = { id: attr(c, "id") };
+      if (attr(c, "title") !== "") out.look.title = attr(c, "title");
+    } else if (c.name === "widgets") out.widgets = file(attr(c, "file"));
+    else if (c.name === "widget-defs") out.widgetDefs = file(attr(c, "file"));
+    else if (c.name === "panels") {
+      for (const p of c.children) if (p.name === "panel") panels.push({ id: attr(p, "id"), title: attr(p, "title"), bind: attr(p, "bind") });
+    } else if (c.name === "routes") {
+      for (const r of c.children) {
+        if (r.name !== "route") continue;
+        const one = { kind: attr(r, "kind"), view: attr(r, "view") };
+        if (attr(r, "id") !== "") one.id = attr(r, "id");
+        if (attr(r, "region") !== "") one.region = attr(r, "region");
+        if (has(r, "priority")) one.priority = intAttr(r, "priority");
+        routes.push(one);
+      }
+    } else if (c.name === "views") {
+      for (const v of c.children) {
+        if (v.name !== "view") continue;
+        const one = { name: attr(v, "name"), layouts: [] };
+        const reads = fields(attr(v, "reads"));
+        if (reads.length) one.reads = reads;
+        for (const l of v.children) {
+          if (l.name !== "layout") continue;
+          const alt = { requires: fields(attr(l, "requires")) };
+          if (attr(l, "file") !== "") alt.file = file(attr(l, "file"));
+          else {
+            alt.layout = compileLayoutXML({ name: "layout", attrs: l.attrs, children: l.children });
+            delete alt.layout.source;
+          }
+          for (const k of ["kind", "audience", "for"]) if (attr(l, k) !== "") alt[k] = attr(l, k);
+          one.layouts.push(alt);
+        }
+        views.push(one);
+      }
+    }
+  }
+  if (subscribe.length) out.subscribe = subscribe;
+  if (views.length) out.views = views;
+  if (panels.length) out.panels = panels;
+  if (routes.length) out.routes = routes;
+  return out;
 }
 
 // src/template.ts
@@ -3787,6 +3947,16 @@ function siFormat(x, unit2) {
 function applyFilter(f, v, present) {
   if (f === "upper") return v.toUpperCase();
   if (f === "lower") return v.toLowerCase();
+  if (f.startsWith("map:")) {
+    let other = "";
+    for (const pair of f.slice(4).split(",")) {
+      const c = pair.indexOf("=");
+      if (c < 0) continue;
+      if (pair.slice(0, c) === v) return pair.slice(c + 1);
+      if (pair.slice(0, c) === "*") other = pair.slice(c + 1);
+    }
+    return other;
+  }
   if (f === "%d") {
     const x = parseFloat64(v);
     return x === null ? v : String(Math.sign(x) * Math.round(Math.abs(x)) || 0);
@@ -3802,6 +3972,12 @@ function applyFilter(f, v, present) {
   if (f.startsWith("default:")) return !present || v === "" ? f.slice(8) : v;
   return v;
 }
+function filtered(raw2, filters = []) {
+  const present = raw2 !== void 0 && raw2 !== null;
+  let s = present ? valueText(raw2) : "";
+  for (const f of filters) s = applyFilter(f, s, present);
+  return s;
+}
 function render(v, read) {
   const one = (b) => {
     const raw2 = read(b.bind.pkg, b.bind.path);
@@ -3815,7 +3991,7 @@ function render(v, read) {
 }
 var quote = (s) => "'" + s.replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
 function nativeExpr(v, funcs, source) {
-  const has = (f) => funcs.indexOf(f) >= 0;
+  const has2 = (f) => funcs.indexOf(f) >= 0;
   const vars = {};
   const names2 = /* @__PURE__ */ new Map();
   const nameOf = (pkg, path) => {
@@ -3832,17 +4008,17 @@ function nativeExpr(v, funcs, source) {
     let e = nameOf(b.bind.pkg, b.bind.path);
     for (const f of b.filters || []) {
       if (f === "upper" || f === "lower") {
-        if (!has(f)) return null;
+        if (!has2(f)) return null;
         e = `${f}(${e})`;
       } else if (f === "%d") {
-        if (has("fmt")) e = `fmt(${e}, 0)`;
-        else if (has("str") && has("round")) e = `str(round(${e}))`;
+        if (has2("fmt")) e = `fmt(${e}, 0)`;
+        else if (has2("str") && has2("round")) e = `str(round(${e}))`;
         else return null;
       } else if (f.startsWith("%.")) {
-        if (!has("fmt")) return null;
+        if (!has2("fmt")) return null;
         e = `fmt(${e}, ${Number(f.slice(2, -1))})`;
       } else if (f.startsWith("si:")) {
-        if (!has("si")) return null;
+        if (!has2("si")) return null;
         e = `si(${e}, ${quote(f.slice(3))})`;
       } else if (f.startsWith("default:")) {
         e = `(${e} == null || ${e} == '' ? ${quote(f.slice(8))} : ${e})`;
@@ -4250,6 +4426,8 @@ var Layout = class _Layout {
     __publicField(this, "_artDocs", /* @__PURE__ */ new Map());
     __publicField(this, "_anims", /* @__PURE__ */ new Map());
     __publicField(this, "_slots", []);
+    __publicField(this, "_parent", null);
+    __publicField(this, "_artOn", /* @__PURE__ */ new Map());
     __publicField(this, "_children", /* @__PURE__ */ new Map());
     __publicField(this, "_shown", null);
     __publicField(this, "_hitTokens", []);
@@ -4258,8 +4436,8 @@ var Layout = class _Layout {
     __publicField(this, "_mounted", false);
     __publicField(this, "_dead", false);
     __publicField(this, "_paletteApplied", false);
-    if (!spec2 || spec2.kind !== "layout" || !Array.isArray(spec2.screens) || spec2.screens.length === 0 && !abi.strictProps) {
-      throw new CairnError("BAD_LAYOUT", "cairn.layout.load needs a compiled layout with at least one screen");
+    if (!spec2 || spec2.kind !== "layout" || !Array.isArray(spec2.screens)) {
+      throw new CairnError("BAD_LAYOUT", "cairn.layout.load needs a compiled layout");
     }
     this._spec = spec2;
     this._opts = opts;
@@ -4350,9 +4528,11 @@ var Layout = class _Layout {
     }
     if (v.token !== void 0) return this._palette?.token(v.token);
     if (v.event !== void 0) return lookup(ctx.event, v.event);
-    if (v.prop !== void 0) return lookup(ctx.prop, v.prop);
-    if (v.row !== void 0) return v.row === "$key" ? ctx.key : lookup(ctx.row, v.row);
-    return void 0;
+    let raw2;
+    if (v.prop !== void 0) raw2 = lookup(ctx.prop, v.prop);
+    else if (v.row !== void 0) raw2 = v.row === "$key" ? ctx.key : lookup(ctx.row, v.row);
+    if (v.filters && (v.prop !== void 0 || v.row !== void 0)) return filtered(raw2, v.filters);
+    return raw2;
   }
   _resolveArgs(args, event) {
     if (isBound(args) && (args.fn !== void 0 || args.bind || args.tpl || args.event !== void 0 || args.token !== void 0)) return this.resolve(args, { event });
@@ -4371,7 +4551,7 @@ var Layout = class _Layout {
   }
   _build(n, path, parentDir, onArt) {
     let id = this._nid(n, path);
-    if (abi.strictProps && this._ids.has(id)) {
+    if (this._ids.has(id)) {
       note("DUPLICATE_ID", id);
       id = `${id}~${path}`;
     }
@@ -4518,7 +4698,15 @@ var Layout = class _Layout {
    * that still cannot be made is a label.
    */
   _make(n, w, props, kids, binds) {
-    if (!abi.strictProps) return MAKERS[w](props, kids);
+    if (!abi.strictProps) {
+      try {
+        return MAKERS[w](props, kids);
+      } catch (e) {
+        note("NODE_FAILED", n.w);
+        abi.log("error", `cairn.layout: ${n.w}: ${String(e?.message ?? e)}`);
+        return Label({ id: props.id, layout: props.layout, text: n.w });
+      }
+    }
     if ((w === "gauge" || w === "bar") && props.orientation !== void 0 && props.orientation !== "horizontal" && props.orientation !== "vertical") {
       note("VALUE_DROPPED", `${n.w}.orientation`);
       delete props.orientation;
@@ -4559,7 +4747,8 @@ var Layout = class _Layout {
       el.bind(prop, new Computed(native.expr, native.vars));
       return;
     }
-    reportDegraded("feature", "template", "not_implemented");
+    const mapped = (v.tpl || [v]).some((p) => typeof p === "object" && (p.filters || []).some((f) => f.startsWith("map:")));
+    if (!mapped) reportDegraded("feature", "template", "not_implemented");
     const name = `_t${this._tplNodes.size}`;
     this._tplNodes.set(name, v);
     el.bind(prop, `data:${fnPath(this.id, name)}`);
@@ -4617,7 +4806,7 @@ var Layout = class _Layout {
     for (const an of this._spec.animate || []) {
       const key = `${an.ref}|${an.effect}`;
       const nodeId = `${this.id}:${an.ref}`;
-      this._anims.set(key, { when: an.when, whenIn: an.whenIn, effect: an.effect, period: an.period, target: this._byId.has(nodeId) ? nodeId : "", stop: null });
+      this._anims.set(key, { when: an.when, on: an.on, whenIn: an.whenIn, effect: an.effect, period: an.period, target: this._byId.has(nodeId) ? nodeId : "", stop: null });
     }
     void a;
   }
@@ -4629,7 +4818,9 @@ var Layout = class _Layout {
     const inst = new DefInstance(this, def, n, el);
     this._instances.push(inst);
     for (const h of def.hits || []) {
-      el.hit(h.ref, { hoverFill: isBound(h.hoverFill) ? void 0 : h.hoverFill, name: h.name, value: h.value }, (e) => {
+      const opts = { hoverFill: isBound(h.hoverFill) ? this.resolve(h.hoverFill) : h.hoverFill, downScale: h.downScale, key: h.key, name: h.name, value: h.value };
+      for (const k of Object.keys(opts)) if (opts[k] === void 0) delete opts[k];
+      el.hit(h.ref, opts, (e) => {
         const v = e.value || {};
         const ev = { key: v.key ?? h.value ?? h.ref, id: h.ref, value: v.value, x: v.x, y: v.y };
         for (const a of h.on || []) {
@@ -4665,6 +4856,11 @@ var Layout = class _Layout {
     for (const a of list) {
       if (a.emit !== void 0) {
         if (use) this._emitOn(use, a.emit, ev);
+        continue;
+      }
+      if (a.sound !== void 0) {
+        if (this._opts.sound) this._opts.sound(a.sound);
+        else reportDegraded("feature", "sound", "not_implemented");
         continue;
       }
       if (a.show !== void 0) {
@@ -4753,7 +4949,8 @@ var Layout = class _Layout {
       }
     }
     for (const [name, tv] of this._tplNodes) {
-      const text = render(tv, (pkg, path) => lookup(this._doc(pkg), path));
+      let text = render(tv, (pkg, path) => lookup(this._doc(pkg), path));
+      if (text.startsWith("@color.") && this._palette) text = String(this._palette.token(text.slice(1)) ?? text);
       if (this._fnLast.get(name) !== text) {
         this._fnLast.set(name, text);
         data.set(fnPath(this.id, name), text);
@@ -4767,6 +4964,7 @@ var Layout = class _Layout {
     }
     for (const inst of this._instances) inst.update();
     this._runAnimations();
+    this._runArt();
     for (const c of this._children.values()) c.refresh();
     return this;
   }
@@ -4786,12 +4984,7 @@ var Layout = class _Layout {
   _runAnimations() {
     const a = this._artEl;
     for (const [key, an] of this._anims) {
-      let on;
-      if (an.whenIn && an.whenIn.length) {
-        const raw2 = this.resolve(an.when);
-        const text = raw2 === void 0 ? void 0 : valueText(raw2).toLowerCase();
-        on = text !== void 0 && an.whenIn.some((w) => w.toLowerCase() === text);
-      } else on = truthy(this.resolve(an.when));
+      const on = an.when === void 0 ? an.on === void 0 : holds(this.resolve(an.when), an.whenIn);
       const waits = !!an.target && abi.anim.available && !this._byId.get(an.target)._tree;
       if (on && an.stop === null && !waits) {
         const ref = key.split("|")[0];
@@ -4842,31 +5035,90 @@ var Layout = class _Layout {
     }
     return () => handles.forEach((h) => g.off && g.off(h));
   }
+  // <art-state> and <play> (A13): the drawing's own state is set, and its animation runs, while the condition holds.
+  _runArt() {
+    const spec2 = this._spec;
+    const a = this._artEl;
+    if (!spec2.artStates && !spec2.plays) return;
+    if (!a || !a.compiled) {
+      reportDegraded("feature", "art states", "not_implemented");
+      return;
+    }
+    const turn = (key, on, set) => {
+      if (on === (this._artOn.get(key) || false)) return;
+      this._artOn.set(key, on);
+      set(on);
+    };
+    for (const st of spec2.artStates || []) turn("s" + st.name, holds(this.resolve(st.when), st.whenIn), (on) => a.setState(st.name, on));
+    for (const p of spec2.plays || []) turn("p" + p.animation, holds(this.resolve(p.when), p.whenIn), (on) => on ? a.play(p.animation) : a.stop(p.animation));
+  }
+  /**
+   * Transitions on `show` run when the layout is mounted. Other triggers and `<state>` are not run: the node
+   * keeps the look it has, and each is reported once (3.2.17, a client that does not claim `animation`).
+   */
+  _runTransitions() {
+    const spec2 = this._spec;
+    const a = this._artEl;
+    if (spec2.states) reportDegraded("feature", "state", "not_implemented");
+    for (const t of spec2.transitions || []) {
+      const el = this._byId.get(`${this.id}:${t.ref}`);
+      let ok = (t.on || "show").split("|").includes("show") && !!(el || a && a.compiled);
+      if (ok) {
+        const slot2 = (k) => el ? k : TWEEN_SLOT[k] || k;
+        const to = {};
+        const from2 = {};
+        for (const [k, v] of Object.entries(t.to || {})) to[slot2(k)] = v;
+        for (const [k, v] of Object.entries(t.from || {})) {
+          from2[slot2(k)] = v;
+          if (to[slot2(k)] === void 0 && !el && RESTING[slot2(k)] !== void 0) to[slot2(k)] = RESTING[slot2(k)];
+        }
+        const opts = { ms: t.ms ?? 200, ease: t.ease || "outCubic", delay: t.delay || 0, loop: t.loop || 0, yoyo: t.yoyo };
+        try {
+          if (Object.keys(from2).length) el ? el.set(from2) : a.part(t.ref, from2);
+          if (Object.keys(to).length) el ? el.animate(to, opts) : a.target(t.ref).animate(to, opts);
+        } catch {
+          ok = false;
+        }
+      }
+      if (!ok) reportDegraded("feature", `transition ${t.on || "show"}`, "not_implemented");
+    }
+  }
   // --- views and slots (A6) ---
   /**
-   * Draws another view in this layout's slot (the slot whose region is `main`) and calls `onShow`. The view
-   * is a layout of `opts.views`; it is loaded once and kept. `Nav:views` is republished with the view marked
-   * active.
+   * Shows another view (3.2.6): in the region of this layout's slot when it has one (`main` if one of its slots
+   * is for `main`, else its first slot's region); else, for a layout drawn in a slot, in that slot's region;
+   * else `onShow` alone is told, and the host of the layout replaces what it shows. The view is a layout of
+   * `opts.views`; it is loaded once and kept. `Nav:views` is republished with the view marked active.
    *
    * @param view The view's name.
    * @returns This layout.
    */
   show(view2) {
+    if (!this._slots.length && this._parent) {
+      this._parent.show(view2);
+      return this;
+    }
     const entry = this._opts.views?.[view2];
     this._shown = view2;
-    if (entry) {
+    if (entry && this._slots.length) {
+      const region = this._slots.some((s) => s.region === "main") ? "main" : this._slots[0].region;
       let child = this._children.get(view2);
       if (!child) {
         const spec2 = "layout" in entry && entry.layout ? entry.layout : entry;
         const fns = "layout" in entry && entry.layout ? entry.fns : void 0;
         child = new _Layout(spec2, { ...this._opts, fns: fns || this._opts.fns, _inSlot: true });
+        child._parent = this;
         this._children.set(view2, child);
       }
-      for (const s of this._slots) if (s.region === "main") s.fill(child);
+      for (const s of this._slots) if (s.region === region) s.fill(child);
       child.refresh();
+      child._runTransitions();
     }
     if (this._opts.views) {
-      const title = (name) => name.charAt(0).toUpperCase() + name.slice(1);
+      const title = (name) => {
+        const e = this._opts.views[name];
+        return e && (e.layout || e).screens?.[0]?.title || name.charAt(0).toUpperCase() + name.slice(1);
+      };
       const nav = { views: Object.keys(this._opts.views).map((name) => ({ name, title: title(name), active: name === view2 })) };
       if (view2 in this._opts.views) nav.active = { name: view2, title: title(view2) };
       publish("Nav", nav);
@@ -4893,18 +5145,17 @@ var Layout = class _Layout {
    * Adds the layout's root to a container (a window or a slot).
    * @param target The container.
    * @returns This layout.
-   * @throws {CairnError} `TEXTPORT_REQUIRED` for a layout whose screen says `textport="none"` that is not in a slot.
-   *   On WaypointMU, which always draws the player's text pane, it is mounted and `TEXTPORT_NONE` is reported.
+   *
+   * A layout whose screen says `textport="none"` that is not in a slot is mounted all the same and
+   * `TEXTPORT_NONE` is reported: a screen is never refused, and the client supplies the player's text pane.
    */
   mount(target) {
-    if (this._spec.screens[0]?.textport === "none" && !this._opts._inSlot && !(target instanceof Slot)) {
-      if (abi.strictProps) note("TEXTPORT_NONE", this.id);
-      else throw new CairnError("TEXTPORT_REQUIRED", `layout ${this.id} has textport="none" and must be drawn in a slot`);
-    }
+    if (this._spec.screens[0]?.textport === "none" && !this._opts._inSlot && !(target instanceof Slot)) note("TEXTPORT_NONE", this.id);
     target.add(this.root);
     this._mounted = true;
     flush();
     this._runAnimations();
+    this._runTransitions();
     return this;
   }
   /**
@@ -4973,6 +5224,12 @@ var DefInstance = class {
           else row.self = { ...row.self || {}, ...attrs };
         }
         if (parts.length) row.parts = parts;
+        if (rep.stepX || rep.stepY) {
+          const at = { ...row.self || {} };
+          if (rep.stepX) at.x = (Number(at.x) || 0) + i * rep.stepX;
+          if (rep.stepY) at.y = (Number(at.y) || 0) + i * rep.stepY;
+          row.self = at;
+        }
         return row;
       });
       const k = `rep|${rep.ref}`;
@@ -4997,6 +5254,18 @@ var DefInstance = class {
     });
   }
 };
+function holds(value, whenIn) {
+  if (whenIn && whenIn.length) {
+    if (value === void 0 || value === null) return false;
+    const text = valueText(value).toLowerCase();
+    return whenIn.some((w) => w.toLowerCase() === text);
+  }
+  if (value === true || value === "true") return true;
+  const n = typeof value === "number" || typeof value === "string" && value.trim() !== "" ? Number(value) : 0;
+  return Number.isFinite(n) && n !== 0;
+}
+var TWEEN_SLOT = { rotation: "rotate", w: "width", h: "height" };
+var RESTING = { x: 0, y: 0, rotate: 0, scale: 1, scaleX: 1, scaleY: 1, opacity: 1 };
 function unit(n) {
   return typeof n === "number" ? `${n}u` : String(n);
 }
@@ -5042,13 +5311,13 @@ function loadSource(src, opts = {}) {
   let spec2;
   let how;
   const native = abi.layout && typeof abi.layout.parse === "function" ? abi.layout : null;
-  if (xml2 !== void 0 && native) {
+  if (compiled !== void 0) {
+    spec2 = compiled;
+    how = "compiled";
+  } else if (native) {
     const r = native.parse(xml2);
     spec2 = typeof r === "string" ? JSON.parse(r) : r;
     how = "native";
-  } else if (compiled !== void 0 && (xml2 === void 0 || compiled.sourceFnv === fnv1a(xml2))) {
-    spec2 = compiled;
-    how = "compiled";
   } else {
     spec2 = parseXML(xml2);
     how = "parsed";
@@ -5074,6 +5343,8 @@ var layout = {
   parseXMLChunked,
   fromDOM,
   parseWidgetDefsXML,
+  parseCatalogueXML,
+  parseGmcpXML,
   fnv1a,
   publish,
   ui,

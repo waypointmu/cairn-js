@@ -21,7 +21,7 @@ export function fnv1a(text: string): string {
 *function*
 
 True when a filter is in the closed list of version 1: `upper`, `lower`, `%d`, `%.Nf` (N 0 to 6),
-`si:UNIT`, `default:TEXT`.
+`si:UNIT`, `default:TEXT`, `map:KEY=VALUE,...,*=VALUE`.
 
 - `f`: The filter text.
 - Returns: Whether it is a known filter.
@@ -136,4 +136,36 @@ by id, art paths and fallbacks kept as written.
 
 ```ts
 export function parseWidgetDefsXML(text: string, opts: { source?: string } = {}): any {
+```
+
+## `parseCatalogueXML`
+
+*function*
+
+Parses a widget catalogue into the compiled form. A widget written without `<style>` has one style with the
+id `default`.
+
+- `text`: The `<widgets>` XML.
+- `opts`: `source`: the file path to record.
+- Returns: `{format, kind: "widget-catalogue", source, widgets}`.
+- Throws: {CairnError} `BAD_LAYOUT` for malformed XML or a root that is not `<widgets>`.
+
+```ts
+export function parseCatalogueXML(text: string, opts: { source?: string } = {}): any {
+```
+
+## `parseGmcpXML`
+
+*function*
+
+Parses a package's `gmcp.xml` into the compiled form of `gmcp.json`.
+
+- `text`: The `<gmcp>` XML.
+- `opts`: `compiledNames`: write file names ending `.json`, as a packing tool does. Without it the names
+are kept, for a client reading a package that has only the XML (3.3.3, the transition).
+- Returns: The compiled form.
+- Throws: {CairnError} `BAD_LAYOUT` for malformed XML or a root that is not `<gmcp>`.
+
+```ts
+export function parseGmcpXML(text: string, opts: { compiledNames?: boolean } = {}): any {
 ```

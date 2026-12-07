@@ -16,9 +16,9 @@ import {
   Band, Bar, Button, Console, Editor, Elbow, Gauge, Graph, Image, Input, Joystick, Label, Lights, List, Log, Radar, Scene, Slider, Table, Textport, Toggle, Tree, Viewscreen,
 } from "./widgets";
 import { flush } from "./core";
-import { fnv1a, fromDOM, parseWidgetDefsXML, parseXML, parseXMLChunked } from "./layoutxml";
+import { fnv1a, fromDOM, parseCatalogueXML, parseGmcpXML, parseWidgetDefsXML, parseXML, parseXMLChunked } from "./layoutxml";
 import { parse as parseDOM } from "./xml";
-import { BASE_FUNCTIONS, isTemplate, nativeExpr, render, valueText } from "./template";
+import { BASE_FUNCTIONS, filtered, isTemplate, nativeExpr, render, valueText } from "./template";
 
 declare function queueMicrotask(fn: () => void): void;
 
@@ -41,6 +41,7 @@ export interface CAction {
   to?: CValue;
   show?: CValue;
   emit?: string;
+  sound?: string;
 }
 
 /** A node of a compiled screen. `w` is the widget name; `props` hold fixed and bound values. */
@@ -81,7 +82,11 @@ export interface CLayout {
   palettes?: { by: { pkg: string; path: string } | null; default: string; sets: Record<string, Record<string, string>>; edge?: string[] };
   parts?: { ref: string; fill?: CValue; stroke?: CValue }[];
   hits?: CHit[];
-  animate?: { ref: string; effect: string; when?: CValue; whenIn?: string[]; period?: number }[];
+  animate?: { ref: string; effect: string; when?: CValue; whenIn?: string[]; period?: number; on?: string; for?: number }[];
+  transitions?: { ref: string; id?: string; after?: string; on?: string; to?: Record<string, string | number>; from?: Record<string, string | number>; ms?: number; ease?: string; delay?: number; loop?: number; yoyo?: boolean; onFinish?: string }[];
+  states?: { ref: string; on: string; set: Record<string, string | number>; ms?: number; ease?: string; delay?: number }[];
+  artStates?: { name: string; when: CValue; whenIn?: string[] }[];
+  plays?: { animation: string; when: CValue; whenIn?: string[] }[];
   screens: { id: string; title?: string; textport?: string; root: CNode[] }[];
 }
 
@@ -92,7 +97,7 @@ export interface WidgetDef {
   art: string;
   props?: { name: string; default?: string }[];
   parts?: { ref: string; attrs: Record<string, CValue> }[];
-  repeats?: { ref: string; rows: CValue; parts?: { ref?: string; attrs: Record<string, CValue> }[]; on?: CAction[] }[];
+  repeats?: { ref: string; rows: CValue; stepX?: number; stepY?: number; parts?: { ref?: string; attrs: Record<string, CValue> }[]; on?: CAction[] }[];
   hits?: CHit[];
 }
 
@@ -547,6 +552,8 @@ export interface LayoutOptions {
   fns?: Record<string, (data: any, arg?: any) => any>;
   send?: (verb: string, args: any) => void;
   views?: Record<string, CLayout | { layout: CLayout; fns?: LayoutOptions["fns"] }>;
+  /** Plays the cue of a `sound` action; without it the action does nothing. */
+  sound?: (cue: string) => void;
   onShow?: (view: string) => void;
   /** Packages the layout's functions read that no binding names; `watch` refreshes the layout when they change. */
   reads?: string[];
@@ -591,8 +598,10 @@ export class Layout {
   private _instances: DefInstance[] = [];
   private _shows: { el: Element; when: CValue; last?: boolean }[] = [];
   private _artDocs = new Map<string, ArtDoc | undefined>();
-  private _anims = new Map<string, { when: CValue; whenIn?: string[]; effect: string; period?: number; target: string; stop: (() => void) | null }>();
+  private _anims = new Map<string, { when: CValue; on?: string; whenIn?: string[]; effect: string; period?: number; target: string; stop: (() => void) | null }>();
   private _slots: Slot[] = [];
+  private _parent: Layout | null = null;
+  private _artOn = new Map<string, boolean>();
   private _children = new Map<string, Layout>();
   private _shown: string | null = null;
   private _hitTokens: { ref: string; hit: CHit }[] = [];
@@ -604,8 +613,8 @@ export class Layout {
 
   /** @internal Use `layout.load`. */
   constructor(spec: CLayout, opts: LayoutOptions) {
-    if (!spec || spec.kind !== "layout" || !Array.isArray(spec.screens) || (spec.screens.length === 0 && !(abi as any).strictProps)) {
-      throw new CairnError("BAD_LAYOUT", "cairn.layout.load needs a compiled layout with at least one screen");
+    if (!spec || spec.kind !== "layout" || !Array.isArray(spec.screens)) {
+      throw new CairnError("BAD_LAYOUT", "cairn.layout.load needs a compiled layout");
     }
     this._spec = spec;
     this._opts = opts;
@@ -703,9 +712,11 @@ export class Layout {
     }
     if (v.token !== undefined) return this._palette?.token(v.token);
     if (v.event !== undefined) return lookup(ctx.event, v.event);
-    if (v.prop !== undefined) return lookup(ctx.prop, v.prop);
-    if (v.row !== undefined) return v.row === "$key" ? ctx.key : lookup(ctx.row, v.row);
-    return undefined;
+    let raw: any;
+    if (v.prop !== undefined) raw = lookup(ctx.prop, v.prop);
+    else if (v.row !== undefined) raw = v.row === "$key" ? ctx.key : lookup(ctx.row, v.row);
+    if (v.filters && (v.prop !== undefined || v.row !== undefined)) return filtered(raw, v.filters);
+    return raw;
   }
 
   private _resolveArgs(args: any, event: any): any {
@@ -728,7 +739,7 @@ export class Layout {
 
   private _build(n: CNode, path: string, parentDir: "row" | "col", onArt: boolean): Element | null {
     let id = this._nid(n, path);
-    if ((abi as any).strictProps && this._ids.has(id)) {
+    if (this._ids.has(id)) {
       note("DUPLICATE_ID", id);
       id = `${id}~${path}`;
     }
@@ -884,7 +895,15 @@ export class Layout {
    * that still cannot be made is a label.
    */
   private _make(n: CNode, w: string, props: Record<string, any>, kids: Element[], binds: [string, CValue][]): Element {
-    if (!(abi as any).strictProps) return MAKERS[w](props, kids);
+    if (!(abi as any).strictProps) {
+      try {
+        return MAKERS[w](props, kids);
+      } catch (e) {
+        note("NODE_FAILED", n.w);
+        abi.log("error", `cairn.layout: ${n.w}: ${String((e as any)?.message ?? e)}`);
+        return Label({ id: props.id, layout: props.layout, text: n.w });
+      }
+    }
     if ((w === "gauge" || w === "bar") && props.orientation !== undefined && props.orientation !== "horizontal" && props.orientation !== "vertical") {
       note("VALUE_DROPPED", `${n.w}.orientation`);
       delete props.orientation;
@@ -928,7 +947,9 @@ export class Layout {
       el.bind(prop, new Computed(native.expr, native.vars));
       return;
     }
-    reportDegraded("feature", "template", "not_implemented");
+    // `map` is not part of any host's expression language: computing it here is not a degradation.
+    const mapped = (v.tpl || [v]).some((p: any) => typeof p === "object" && (p.filters || []).some((f: string) => f.startsWith("map:")));
+    if (!mapped) reportDegraded("feature", "template", "not_implemented");
     const name = `_t${this._tplNodes.size}`;
     this._tplNodes.set(name, v);
     el.bind(prop, `data:${fnPath(this.id, name)}`);
@@ -992,7 +1013,7 @@ export class Layout {
     for (const an of this._spec.animate || []) {
       const key = `${an.ref}|${an.effect}`;
       const nodeId = `${this.id}:${an.ref}`;
-      this._anims.set(key, { when: an.when as CValue, whenIn: an.whenIn, effect: an.effect, period: an.period, target: this._byId.has(nodeId) ? nodeId : "", stop: null });
+      this._anims.set(key, { when: an.when as CValue, on: an.on, whenIn: an.whenIn, effect: an.effect, period: an.period, target: this._byId.has(nodeId) ? nodeId : "", stop: null });
     }
     void a;
   }
@@ -1006,7 +1027,9 @@ export class Layout {
     const inst = new DefInstance(this, def, n, el);
     this._instances.push(inst);
     for (const h of def.hits || []) {
-      el.hit(h.ref, { hoverFill: isBound(h.hoverFill) ? undefined : (h.hoverFill as string | undefined), name: h.name, value: h.value }, (e: UIEvent) => {
+      const opts: any = { hoverFill: isBound(h.hoverFill) ? this.resolve(h.hoverFill) : h.hoverFill, downScale: h.downScale, key: h.key, name: h.name, value: h.value };
+      for (const k of Object.keys(opts)) if (opts[k] === undefined) delete opts[k];
+      el.hit(h.ref, opts, (e: UIEvent) => {
         const v = (e.value || {}) as any;
         const ev = { key: v.key ?? h.value ?? h.ref, id: h.ref, value: v.value, x: v.x, y: v.y };
         for (const a of h.on || []) {
@@ -1045,6 +1068,11 @@ export class Layout {
     for (const a of list) {
       if (a.emit !== undefined) {
         if (use) this._emitOn(use, a.emit, ev);
+        continue;
+      }
+      if (a.sound !== undefined) {
+        if (this._opts.sound) this._opts.sound(a.sound);
+        else reportDegraded("feature", "sound", "not_implemented");
         continue;
       }
       if (a.show !== undefined) {
@@ -1138,7 +1166,8 @@ export class Layout {
     }
     // 2b. templates the host cannot evaluate natively (A11 degrade path)
     for (const [name, tv] of this._tplNodes) {
-      const text = render(tv, (pkg, path) => lookup(this._doc(pkg), path));
+      let text = render(tv, (pkg, path) => lookup(this._doc(pkg), path));
+      if (text.startsWith("@color.") && this._palette) text = String(this._palette.token(text.slice(1)) ?? text);
       if (this._fnLast.get(name) !== text) {
         this._fnLast.set(name, text);
         dataApi.set(fnPath(this.id, name), text);
@@ -1153,8 +1182,9 @@ export class Layout {
     }
     // 3. package-drawn widgets
     for (const inst of this._instances) inst.update();
-    // 4. effects
+    // 4. effects, and the drawing's states and animations
     this._runAnimations();
+    this._runArt();
     // 5. slots keep their content current
     for (const c of this._children.values()) c.refresh();
     return this;
@@ -1177,13 +1207,8 @@ export class Layout {
   private _runAnimations(): void {
     const a = this._artEl;
     for (const [key, an] of this._anims) {
-      let on: boolean;
-      if (an.whenIn && an.whenIn.length) {
-        // when-in: plays while the bound value, as text and ignoring case, is one of the listed strings
-        const raw = this.resolve(an.when);
-        const text = raw === undefined ? undefined : valueText(raw).toLowerCase();
-        on = text !== undefined && an.whenIn.some((w) => w.toLowerCase() === text);
-      } else on = truthy(this.resolve(an.when));
+      // one with a trigger and no condition is a one-shot, not run here
+      const on = an.when === undefined ? an.on === undefined : holds(this.resolve(an.when), an.whenIn);
       // An element not yet on screen is not there for the host to animate: `mount` runs this again.
       const waits = !!an.target && abi.anim.available && !this._byId.get(an.target)!._tree;
       if (on && an.stop === null && !waits) {
@@ -1238,32 +1263,95 @@ export class Layout {
     return () => handles.forEach((h) => g.off && g.off(h));
   }
 
+  // <art-state> and <play> (A13): the drawing's own state is set, and its animation runs, while the condition holds.
+  private _runArt(): void {
+    const spec = this._spec;
+    const a: any = this._artEl;
+    if (!spec.artStates && !spec.plays) return;
+    if (!a || !a.compiled) {
+      reportDegraded("feature", "art states", "not_implemented");
+      return;
+    }
+    const turn = (key: string, on: boolean, set: (on: boolean) => void): void => {
+      if (on === (this._artOn.get(key) || false)) return;
+      this._artOn.set(key, on);
+      set(on);
+    };
+    for (const st of spec.artStates || []) turn("s" + st.name, holds(this.resolve(st.when), st.whenIn), (on) => a.setState(st.name, on));
+    for (const p of spec.plays || []) turn("p" + p.animation, holds(this.resolve(p.when), p.whenIn), (on) => (on ? a.play(p.animation) : a.stop(p.animation)));
+  }
+
+  /**
+   * Transitions on `show` run when the layout is mounted. Other triggers and `<state>` are not run: the node
+   * keeps the look it has, and each is reported once (3.2.17, a client that does not claim `animation`).
+   */
+  private _runTransitions(): void {
+    const spec = this._spec;
+    const a: any = this._artEl;
+    if (spec.states) reportDegraded("feature", "state", "not_implemented");
+    for (const t of spec.transitions || []) {
+      const el: any = this._byId.get(`${this.id}:${t.ref}`);
+      let ok = (t.on || "show").split("|").includes("show") && !!(el || (a && a.compiled));
+      if (ok) {
+        const slot = (k: string): string => (el ? k : TWEEN_SLOT[k] || k);
+        const to: Record<string, any> = {};
+        const from: Record<string, any> = {};
+        for (const [k, v] of Object.entries(t.to || {})) to[slot(k)] = v;
+        for (const [k, v] of Object.entries(t.from || {})) {
+          from[slot(k)] = v;
+          // with no `to`, it ends where the drawing has it
+          if (to[slot(k)] === undefined && !el && RESTING[slot(k)] !== undefined) to[slot(k)] = RESTING[slot(k)];
+        }
+        const opts = { ms: t.ms ?? 200, ease: t.ease || "outCubic", delay: t.delay || 0, loop: t.loop || 0, yoyo: t.yoyo };
+        try {
+          if (Object.keys(from).length) el ? el.set(from) : a.part(t.ref, from);
+          if (Object.keys(to).length) el ? el.animate(to, opts) : a.target(t.ref).animate(to, opts);
+        } catch {
+          ok = false;
+        }
+      }
+      if (!ok) reportDegraded("feature", `transition ${t.on || "show"}`, "not_implemented");
+    }
+  }
+
   // --- views and slots (A6) ---
 
   /**
-   * Draws another view in this layout's slot (the slot whose region is `main`) and calls `onShow`. The view
-   * is a layout of `opts.views`; it is loaded once and kept. `Nav:views` is republished with the view marked
-   * active.
+   * Shows another view (3.2.6): in the region of this layout's slot when it has one (`main` if one of its slots
+   * is for `main`, else its first slot's region); else, for a layout drawn in a slot, in that slot's region;
+   * else `onShow` alone is told, and the host of the layout replaces what it shows. The view is a layout of
+   * `opts.views`; it is loaded once and kept. `Nav:views` is republished with the view marked active.
    *
    * @param view The view's name.
    * @returns This layout.
    */
   show(view: string): this {
+    if (!this._slots.length && this._parent) {
+      this._parent.show(view);
+      return this;
+    }
     const entry = this._opts.views?.[view];
     this._shown = view;
-    if (entry) {
+    if (entry && this._slots.length) {
+      const region = this._slots.some((s) => s.region === "main") ? "main" : this._slots[0].region;
       let child = this._children.get(view);
       if (!child) {
         const spec = "layout" in entry && (entry as any).layout ? (entry as any).layout : (entry as CLayout);
         const fns = "layout" in entry && (entry as any).layout ? (entry as any).fns : undefined;
         child = new Layout(spec, { ...this._opts, fns: fns || this._opts.fns, _inSlot: true });
+        child._parent = this;
         this._children.set(view, child);
       }
-      for (const s of this._slots) if (s.region === "main") s.fill(child);
+      for (const s of this._slots) if (s.region === region) s.fill(child);
       child.refresh();
+      child._runTransitions();
     }
     if (this._opts.views) {
-      const title = (name: string): string => name.charAt(0).toUpperCase() + name.slice(1);
+      // A view's title is the title of its screen, or its name.
+      const title = (name: string): string => {
+        const e: any = this._opts.views![name];
+        return (e && (e.layout || e).screens?.[0]?.title) || name.charAt(0).toUpperCase() + name.slice(1);
+      };
       const nav: Record<string, any> = { views: Object.keys(this._opts.views).map((name) => ({ name, title: title(name), active: name === view })) };
       if (view in this._opts.views) nav.active = { name: view, title: title(view) };
       publish("Nav", nav);
@@ -1294,19 +1382,17 @@ export class Layout {
    * Adds the layout's root to a container (a window or a slot).
    * @param target The container.
    * @returns This layout.
-   * @throws {CairnError} `TEXTPORT_REQUIRED` for a layout whose screen says `textport="none"` that is not in a slot.
-   *   On WaypointMU, which always draws the player's text pane, it is mounted and `TEXTPORT_NONE` is reported.
+   *
+   * A layout whose screen says `textport="none"` that is not in a slot is mounted all the same and
+   * `TEXTPORT_NONE` is reported: a screen is never refused, and the client supplies the player's text pane.
    */
   mount(target: Container): this {
-    if (this._spec.screens[0]?.textport === "none" && !this._opts._inSlot && !(target instanceof Slot)) {
-      // WaypointMU draws the player's text pane itself, whatever a window holds: the hint is dropped, not the window.
-      if ((abi as any).strictProps) note("TEXTPORT_NONE", this.id);
-      else throw new CairnError("TEXTPORT_REQUIRED", `layout ${this.id} has textport="none" and must be drawn in a slot`);
-    }
+    if (this._spec.screens[0]?.textport === "none" && !this._opts._inSlot && !(target instanceof Slot)) note("TEXTPORT_NONE", this.id);
     target.add(this.root);
     this._mounted = true;
     flush();
     this._runAnimations();
+    this._runTransitions();
     return this;
   }
 
@@ -1376,6 +1462,13 @@ class DefInstance {
           else row.self = { ...(row.self || {}), ...attrs };
         }
         if (parts.length) row.parts = parts;
+        // step-x and step-y: the offset between copies, in art units (3.2.21).
+        if (rep.stepX || rep.stepY) {
+          const at: any = { ...(row.self || {}) };
+          if (rep.stepX) at.x = (Number(at.x) || 0) + i * rep.stepX;
+          if (rep.stepY) at.y = (Number(at.y) || 0) + i * rep.stepY;
+          row.self = at;
+        }
         return row;
       });
       const k = `rep|${rep.ref}`;
@@ -1402,6 +1495,23 @@ class DefInstance {
     });
   }
 }
+
+// A condition of <animate>, <art-state> and <play> (3.2.17): true, or a number other than zero. With `whenIn`,
+// the value's text is one of the words, ignoring case. Filtered values are text, so "true" and a non-zero number
+// written as text hold too.
+function holds(value: any, whenIn?: string[]): boolean {
+  if (whenIn && whenIn.length) {
+    if (value === undefined || value === null) return false;
+    const text = valueText(value).toLowerCase();
+    return whenIn.some((w) => w.toLowerCase() === text);
+  }
+  if (value === true || value === "true") return true;
+  const n = typeof value === "number" || (typeof value === "string" && value.trim() !== "") ? Number(value) : 0;
+  return Number.isFinite(n) && n !== 0;
+}
+
+const TWEEN_SLOT: Record<string, string> = { rotation: "rotate", w: "width", h: "height" };
+const RESTING: Record<string, number> = { x: 0, y: 0, rotate: 0, scale: 1, scaleX: 1, scaleY: 1, opacity: 1 };
 
 function unit(n: any): string {
   return typeof n === "number" ? `${n}u` : String(n);
@@ -1501,13 +1611,11 @@ export interface LayoutSource {
 }
 
 /**
- * Loads a layout from whichever form the package has, choosing the cheapest correct one:
+ * Loads a layout from whichever form the package has:
  *
- * 1. the host's own parser (`abi.layout.parse`, a proposed ABI entry) if there is XML and the host has one;
- * 2. the compiled form, if both are given and the compiled form's `sourceFnv` equals the FNV-1a of the XML
- *    (the compiled form is current), or if only the compiled form is given;
- * 3. otherwise the XML is parsed in script (`parseXML`). A compiled form whose hash differs is ignored: the XML
- *    was edited by hand since it was compiled.
+ * 1. the compiled form, when there is one: the XML beside it is ignored (GMCP+ 3.3.3);
+ * 2. else the XML, read by the host's own parser (`abi.layout.parse`) if it has one;
+ * 3. else the XML parsed in script (`parseXML`).
  *
  * `Layout.source` says which path was taken.
  *
@@ -1523,13 +1631,13 @@ export function loadSource(src: LayoutSource, opts: LayoutOptions = {}): Layout 
   let spec: CLayout;
   let how: "native" | "compiled" | "parsed";
   const native = (abi as any).layout && typeof (abi as any).layout.parse === "function" ? (abi as any).layout : null;
-  if (xml !== undefined && native) {
+  if (compiled !== undefined) {
+    spec = compiled;
+    how = "compiled";
+  } else if (native) {
     const r = native.parse(xml);
     spec = typeof r === "string" ? JSON.parse(r) : r;
     how = "native";
-  } else if (compiled !== undefined && (xml === undefined || compiled.sourceFnv === fnv1a(xml))) {
-    spec = compiled;
-    how = "compiled";
   } else {
     spec = parseXML(xml as string);
     how = "parsed";
@@ -1559,7 +1667,7 @@ export function defineWidgets(src: any): string[] {
 
 /** The layout module's public names, as installed on the cairn object. */
 export const layout = {
-  load, loadSource, parseXML, parseXMLChunked, fromDOM, parseWidgetDefsXML, fnv1a, publish, ui, palette, art, hit, slot,
+  load, loadSource, parseXML, parseXMLChunked, fromDOM, parseWidgetDefsXML, parseCatalogueXML, parseGmcpXML, fnv1a, publish, ui, palette, art, hit, slot,
   defineWidget, defineWidgets, widgetDefs, Palette, Layout, ArtElement, Slot, PART_ATTRS, rowList, lookup,
   renderTemplate, templateExpr,
 };
