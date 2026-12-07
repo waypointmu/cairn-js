@@ -10,6 +10,13 @@ import { reportDegraded } from "./report";
 // ---------------------------------------------------------------------------------------------
 // Widgets.
 
+/** The props a composite widget (slider, joystick, lights) hands to its own root: its id and layout hints. */
+function frameProps(p: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const k of ["id", "layout", "visible"]) if (p[k] !== undefined) out[k] = p[k];
+  return out;
+}
+
 /**
  * A console element. Adds `append` and `clear` to the base element.
  */
@@ -452,7 +459,7 @@ export class SliderElement extends Container {
    * `onChange`.
    */
   constructor(p: Record<string, any> = {}) {
-    super("hbox", "row", {});
+    super("hbox", "row", frameProps(p));
     this._min = Number(p.min ?? 0);
     this._max = Number(p.max ?? 100);
     this._step = Number(p.step ?? 1);
@@ -541,7 +548,7 @@ export class JoystickElement extends Element {
    * @param p Props, such as `label`.
    */
   constructor(p: Record<string, any> = {}) {
-    super("label", "label", {});
+    super("label", "label", frameProps(p));
     reportDegraded("widget", "joystick", "unsupported_widget");
     if (p.label) this._set("tip", String(p.label));
     this._draw();
@@ -599,7 +606,7 @@ export class LightsElement extends Element {
    * @param p Props: `names`, the lights to start with, all off.
    */
   constructor(p: Record<string, any> = {}) {
-    super("label", "label", {});
+    super("label", "label", frameProps(p));
     reportDegraded("widget", "lights", "unsupported_widget");
     for (const n of (p.names as string[]) || []) this._lights.set(n, false);
     this._draw();

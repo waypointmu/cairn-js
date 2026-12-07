@@ -1243,3 +1243,47 @@ behaviour; the source is unchanged.
 20. **The version history between 1 and 17 is not recorded.** Only the committed values exist (1, 17, 18).
 21. **`docs/stubs.md` says "A port must provide every name in the ABI".** That is stricter than the
     list above. The minimum set is in Porting. `stubs.md` is not changed here.
+
+
+## Layout, art parts and hits (proposed, optional)
+
+These entries support `cairn.layout` (docs/layout.md). They are optional: a host without them is conforming, and cairn
+degrades (docs/layout.md, section 10). They do not change the ABI version (18). Each is absent as a whole when the host
+lacks it, and the library tests for it, as it does for `anim` and `el.setState`.
+
+### `abi.xml`
+
+Provided by the host as `wpmu.xml.parse(text)`. Returns the neutral DOM
+
+```
+{ name, attrs: {name: value}, attrOrder: [name], children: [ DOM | {text} ], text, line, col }
+```
+
+for the XML text, with comments dropped, CDATA as text and entities decoded. On a malformed text it throws an error that
+carries `line` and `col`; the library re-raises it as `BAD_XML`. `abi.xml` is `undefined` when the host has no parser; the
+portable scanner (`cairn.xml.parseScript`) is then used.
+
+### `abi.layout`
+
+Provided as `wpmu.ui._raw.layout.parse(xml)`. Returns the compiled layout (an object, or its JSON text) for a layout's XML
+text, exactly as the layout compiler writes it. WaypointMU's engine already reads layout XML (`wpmu.ui.load`); this entry
+exposes the result. `abi.layout` is `undefined` when the host has none. (It lives in `_raw` because `abi.install` copies the
+library's own `layout` object onto `wpmu.ui`.)
+
+### `abi.art`
+
+Provided as `wpmu.ui.art`. `abi.art.available` is true when it exists.
+
+| Entry | Arguments | Does |
+|---|---|---|
+| `part` | `(id, ref, attrs)` | Sets the attributes of the group `ref` of the art element `id`: `fill`, `stroke`, `opacity`, `text`, `x`, `y` (translate, art units), `rotate` (degrees about the group's centre), `scale`, `visible`, `width`, `height`. Unknown names are ignored. |
+| `repeat` | `(id, ref, rows)` | The group `ref` is a template. Draws one clone per row, ids `<ref>-<key>`; a row is `{key, value, self?, parts?: [{ref, attrs}], clickable}`; `self` applies to the clone, `parts` to groups inside it. A call replaces the previous clones. The template itself is not drawn. |
+| `hit` | `(id, ref, opts, callbackId)` | Makes the group clickable and keyboard-operable. `opts`: `hoverFill`, `downScale`, `name` (accessible name), `key` (keyboard letter), `value`. A second call for the same `ref` replaces the first. |
+| `effect` | `(id, ref, name, opts)` | Plays a standard effect (GMCP+ 3.2.17) on the group; `opts.period`. Returns an id. |
+| `stop` | `(effectId)` | Stops it. |
+
+The `art` widget: a container with `src` (the drawing's path in the package) and `alt`. A child with the layout hint
+`anchor: <group id>` takes that group's bounds. The widget's event is `hit`, sent to the callback the library registered
+(`abi.callback`) as `{tree, node, name: "hit", value}` with `value = {ref, key, value, x, y}`; for a clone from `repeat`,
+also `repeat` (the template's `ref`) and `value` (the row). `x` and `y` are in the drawing's units. Lengths written `"<n>u"` are
+GMCP+ abstract units (a 1200-unit-wide base layout).

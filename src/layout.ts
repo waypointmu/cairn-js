@@ -1,0 +1,1500 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// layout: Builds complete GMCP+ layouts from the compiled form, and the builder calls they are made of:
+// local data, palettes, art with parts and hit regions, package-drawn widgets, slots and actions.
+
+import { Frame, Grid, Stack, Tabs } from "./containers";
+import { Handler, UIEvent, dispatchEvent, dispatcher } from "./core";
+import { Computed, data as dataApi } from "./data";
+import { Container, Element } from "./element";
+import { CairnError } from "./errors";
+import { abi } from "./host";
+import { reportDegraded } from "./report";
+import {
+  Band, Bar, Button, Console, Editor, Elbow, Gauge, Graph, Image, Input, Joystick, Label, Lights, List, Log, Radar, Scene, Slider, Table, Textport, Toggle, Tree, Viewscreen,
+} from "./widgets";
+import { flush } from "./core";
+import { fnv1a, fromDOM, parseWidgetDefsXML, parseXML, parseXMLChunked } from "./layoutxml";
+import { parse as parseDOM } from "./xml";
+import { BASE_FUNCTIONS, isTemplate, nativeExpr, render, valueText } from "./template";
+
+declare function queueMicrotask(fn: () => void): void;
+
+// ---------------------------------------------------------------------------------------------
+// The compiled form (CLayout), as the layout compiler writes it. See docs/layout.md.
+
+/**
+ * A value in the compiled form. A plain string is a fixed value. An object is one of `{bind:{pkg,path}}`,
+ * `{fn:name}`, `{token:name}`, `{event:path}` (inside actions), or, inside a widget definition,
+ * `{prop:name}` and `{row:field}`.
+ */
+export type CValue = string | { bind?: { pkg: string; path: string }; filters?: string[]; tpl?: (string | { bind: { pkg: string; path: string }; filters?: string[] })[]; fn?: string; token?: string; event?: string; prop?: string; row?: string };
+
+/** An action of the compiled form: what an element does when it raises an event (GMCP+ 3.2.6). */
+export interface CAction {
+  event: string;
+  cmd?: string;
+  args?: any;
+  set?: string;
+  to?: CValue;
+  show?: CValue;
+  emit?: string;
+}
+
+/** A node of a compiled screen. `w` is the widget name; `props` hold fixed and bound values. */
+export interface CNode {
+  w: string;
+  id?: string;
+  anchor?: string;
+  props?: Record<string, CValue>;
+  columns?: { key: string; title: string }[];
+  on?: CAction[];
+  children?: CNode[];
+}
+
+/** A clickable group of the art (amendment A4). */
+export interface CHit {
+  ref: string;
+  key?: string;
+  value?: string;
+  hoverFill?: CValue;
+  downScale?: string;
+  name?: string;
+  on?: CAction[];
+}
+
+/** A compiled layout. */
+export interface CLayout {
+  format: number;
+  kind: "layout";
+  id: string;
+  version?: string;
+  source?: string;
+  /** The FNV-1a (32 bit, UTF-8 bytes, 8 lower-case hex digits) of the XML this was compiled from. */
+  sourceFnv?: string;
+  art?: string;
+  /** Packages that are local to the client (`UI`, `Nav`, and what scripts publish); the rest are wire data. */
+  local?: string[];
+  tokens?: Record<string, string>;
+  palettes?: { by: { pkg: string; path: string } | null; default: string; sets: Record<string, Record<string, string>>; edge?: string[] };
+  parts?: { ref: string; fill?: CValue; stroke?: CValue }[];
+  hits?: CHit[];
+  animate?: { ref: string; effect: string; when?: CValue; whenIn?: string[]; period?: number }[];
+  screens: { id: string; title?: string; textport?: string; root: CNode[] }[];
+}
+
+/** A package-drawn widget (amendment A5), as the compiler writes it. */
+export interface WidgetDef {
+  id: string;
+  fallback?: string | string[];
+  art: string;
+  props?: { name: string; default?: string }[];
+  parts?: { ref: string; attrs: Record<string, CValue> }[];
+  repeats?: { ref: string; rows: CValue; parts?: { ref?: string; attrs: Record<string, CValue> }[]; on?: CAction[] }[];
+  hits?: CHit[];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Small helpers.
+
+const isObj = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
+const isBound = (v: unknown): v is Record<string, any> => isObj(v);
+const clone = <T>(v: T): T => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** Reads a dotted path ("warp.factor", "pools.0.name") from a document. @internal */
+export function lookup(doc: any, path: string): any {
+  if (path === "" || path === undefined) return doc;
+  let cur = doc;
+  for (const part of String(path).split(".")) {
+    if (cur === null || cur === undefined) return undefined;
+    if (Array.isArray(cur)) {
+      const i = Number(part);
+      if (!Number.isInteger(i)) return undefined;
+      cur = cur[i];
+    } else if (isObj(cur)) cur = cur[part];
+    else return undefined;
+  }
+  return cur;
+}
+
+function assign(doc: Record<string, any>, path: string, v: unknown): void {
+  const parts = String(path).split(".");
+  let cur = doc;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!isObj(cur[parts[i]])) cur[parts[i]] = {};
+    cur = cur[parts[i]];
+  }
+  cur[parts[parts.length - 1]] = v;
+}
+
+const truthy = (v: unknown): boolean => v === true || (typeof v === "number" && v !== 0) || (typeof v === "string" && v !== "" && v !== "false" && v !== "0");
+
+/** Rows of an array or an object keyed by id, as {key, value}; an array's key is a row's `name`, else its index. @internal */
+export function rowList(v: unknown): { key: string; value: any }[] {
+  if (Array.isArray(v)) {
+    return v.map((r, i) => ({ key: isObj(r) && typeof r.name === "string" && r.name !== "" ? r.name : String(i), value: r }));
+  }
+  if (isObj(v)) {
+    const keys = Object.keys(v).sort((a, b) => {
+      const x = Number(a);
+      const y = Number(b);
+      if (!Number.isNaN(x) && !Number.isNaN(y)) return x - y;
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    return keys.map((k) => ({ key: k, value: v[k] }));
+  }
+  return [];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Client-local data (amendment A1): `UI`, `Nav`, and the packages a script publishes.
+
+const localDocs: Record<string, any> = {};
+const live = new Set<Layout>();
+let refreshQueued = false;
+
+function scheduleRefreshAll(): void {
+  if (refreshQueued) return;
+  refreshQueued = true;
+  queueMicrotask(() => {
+    refreshQueued = false;
+    for (const l of [...live]) l.refresh();
+  });
+}
+
+/**
+ * Publishes a client-local data package (amendment A1): the document is readable by every layout's
+ * bindings as `{bind:{pkg, path}}` and by functions in their `data` snapshot. It is never sent to the game.
+ * Every live layout recomputes once, after the current turn.
+ *
+ * @param pkg The package name. It must not be a package the script subscribes to.
+ * @param doc The whole document; it replaces the previous one.
+ *
+ * @example
+ * cairn.layout.publish("View", { hullText: "HULL 92%" });
+ */
+export function publish(pkg: string, doc: unknown): void {
+  const copy = clone(doc);
+  localDocs[pkg] = copy;
+  dataApi.set(pkg, copy);
+  for (const l of live) l._local.add(pkg);
+  scheduleRefreshAll();
+}
+
+/**
+ * The client's UI state, the local package `UI` (amendment A1). `set` is what the `set` action of a
+ * layout does.
+ */
+export const ui = {
+  /**
+   * Sets a value of the `UI` package and republishes it.
+   * @param path A dotted path, such as `cid` or `tab.command`.
+   * @param value The value.
+   */
+  set(path: string, value: unknown): void {
+    const doc = isObj(localDocs.UI) ? localDocs.UI : {};
+    assign(doc, path, value);
+    publish("UI", doc);
+  },
+  /**
+   * Reads a value of the `UI` package.
+   * @param path A dotted path.
+   * @returns The value, or undefined.
+   */
+  get(path: string): unknown {
+    return lookup(localDocs.UI, path);
+  },
+  /** Clears the UI state. */
+  reset(): void {
+    publish("UI", {});
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
+// Palettes (amendment A7).
+
+/**
+ * The token sets of a layout, chosen by a bound value, and the colours resolved from them. Static tokens
+ * apply under every palette; a palette overrides only the tokens it names. `recolour` is the player's
+ * `alert_recolour`: `full` applies the whole set, `edge` only the tokens marked as edge tokens, `off` none.
+ */
+export class Palette {
+  private _key: string;
+  private _regs: { apply: (value: string) => void; token: string }[] = [];
+  /** The player's `alert_recolour`: `full` applies the whole palette, `edge` only the edge tokens, `off` none. */
+  recolour: "full" | "edge" | "off" = "full";
+
+  /**
+   * @param spec The compiled `palettes` entry.
+   * @param tokens The layout's static tokens.
+   */
+  constructor(readonly spec: NonNullable<CLayout["palettes"]>, readonly tokens: Record<string, string> = {}) {
+    this._key = spec.default;
+  }
+
+  /** The name of the palette in force. */
+  get key(): string {
+    return this._key;
+  }
+
+  /** The palettes' names. */
+  keys(): string[] {
+    return Object.keys(this.spec.sets);
+  }
+
+  /**
+   * Chooses a palette by name; an unknown name chooses the default.
+   * @param key The palette name, such as `red`.
+   * @returns True if the colours changed.
+   */
+  use(key: string): boolean {
+    const next = this.spec.sets[key] ? key : this.spec.default;
+    if (next === this._key) return false;
+    this._key = next;
+    return true;
+  }
+
+  /** Every token with its colour now. */
+  resolved(): Record<string, string> {
+    const out: Record<string, string> = { ...this.tokens, ...(this.spec.sets[this.spec.default] || {}) };
+    const set = this.spec.sets[this._key] || {};
+    if (this.recolour === "full") Object.assign(out, set);
+    else if (this.recolour === "edge") for (const t of this.spec.edge || []) if (t in set) out[t] = set[t];
+    return out;
+  }
+
+  /**
+   * The colour of one token now.
+   * @param name A token name, such as `color.accent`.
+   * @returns The colour, or undefined.
+   */
+  token(name: string): string | undefined {
+    return this.resolved()[name];
+  }
+
+  /**
+   * Registers something that follows a token: `apply` is called now and whenever the colour changes.
+   * @param token The token name.
+   * @param apply Called with the colour.
+   */
+  follow(token: string, apply: (value: string) => void): void {
+    this._regs.push({ token, apply });
+    const v = this.token(token);
+    if (v !== undefined) apply(v);
+  }
+
+  /** Re-applies every registration; called after the palette or the mode changes. @internal */
+  _apply(): void {
+    const r = this.resolved();
+    for (const reg of this._regs) if (r[reg.token] !== undefined) reg.apply(r[reg.token]);
+  }
+}
+
+/**
+ * Makes a palette from the compiled `palettes` entry.
+ * @param spec `{by, default, sets, edge}`.
+ * @param tokens The layout's static tokens.
+ * @returns The palette.
+ */
+export function palette(spec: NonNullable<CLayout["palettes"]>, tokens: Record<string, string> = {}): Palette {
+  return new Palette(spec, tokens);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Art, parts and hit regions (amendments A4, A5, A7).
+
+/** The attributes a part takes (version 1). */
+export const PART_ATTRS = ["fill", "stroke", "opacity", "text", "x", "y", "rotate", "scale", "visible", "width", "height"];
+
+/**
+ * An SVG drawing, a container: its children are placed on the drawing's named groups (a child with an
+ * `anchor` takes that group's bounds). On a host that draws art (`abi.art.available`) its groups can be
+ * recoloured with `part`, repeated with `repeat`, made clickable with `hit` and animated with `effect`.
+ * On a host without art it degrades: it is a plain stack, the drawing is not shown, and each part, hit and
+ * effect is kept and reported once (`feature art`, reason `not_implemented`).
+ */
+export class ArtElement extends Container {
+  /** True when the host draws the art itself. */
+  readonly native: boolean;
+  private _parts: Record<string, Record<string, any>> = {};
+  private _hits = new Map<string, { opts: any; handler: Handler }>();
+  private _deferred: (() => void)[] = [];
+  private _pendingParts = new Set<string>();
+
+  /**
+   * @param props `src` (the drawing's path in the package), `alt`, and layout hints.
+   */
+  constructor(props: Record<string, any> = {}) {
+    const native = abi.art.available;
+    const { src, ...rest } = props;
+    super("art", native ? "art" : "stack", native && src !== undefined ? { ...rest, src } : rest);
+    this.native = native;
+    if (!native) (this as any)._layout.dir = "col";
+    this.on("hit", (e: UIEvent) => {
+      const v = (e.value || {}) as any;
+      const h = this._hits.get(v.ref);
+      if (h) h.handler(e);
+    });
+  }
+
+  /** Runs a host art call once the element is mounted, in the microtask after the patches that mount it. */
+  private _art(fn: () => void): void {
+    if (!this.native) return;
+    if (this._tree) queueMicrotask(fn);
+    else this._deferred.push(fn);
+  }
+
+  _mount(tree: string): void {
+    super._mount(tree);
+    // At mount: every part set so far, merged per group, then the other calls in the order they were made.
+    const refs = [...this._pendingParts];
+    this._pendingParts.clear();
+    const todo = this._deferred.splice(0);
+    if (refs.length || todo.length) {
+      queueMicrotask(() => {
+        for (const ref of refs) abi.art.part(this.id, ref, clone(this._parts[ref]));
+        todo.forEach((f) => f());
+      });
+    }
+  }
+
+  /**
+   * Sets attributes of the named group `ref`: `fill`, `stroke`, `opacity`, `text`, `x`, `y`, `rotate`, `scale`,
+   * `visible`, `width`, `height`. The call is remembered, so a part set before the element is mounted is applied
+   * at mount.
+   *
+   * @param ref The group's id in the drawing.
+   * @param attrs The attributes to set.
+   * @returns This element.
+   * @degrades Kept and reported once; nothing is drawn.
+   */
+  part(ref: string, attrs: Record<string, any>): this {
+    const merged = { ...(this._parts[ref] || {}), ...attrs };
+    this._parts[ref] = merged;
+    if (!this.native) reportDegraded("feature", "art", "not_implemented");
+    else if (this._tree) queueMicrotask(() => abi.art.part(this.id, ref, clone(attrs)));
+    else this._pendingParts.add(ref);
+    return this;
+  }
+
+  /** The attributes set on a group so far (what `part` remembered). */
+  parts(ref?: string): any {
+    return ref === undefined ? clone(this._parts) : clone(this._parts[ref]);
+  }
+
+  /**
+   * Repeats the group `ref` once per row (the group is the template; it is not drawn itself). Each row
+   * carries its key, its value, the attributes of its clone (`self`), attributes of groups inside the clone
+   * (`parts`), and whether a click on it raises a `hit` event.
+   *
+   * @param ref The template group's id.
+   * @param rows `[{key, value, self, parts: [{ref, attrs}], clickable}]`.
+   * @returns This element.
+   * @degrades Reported once; nothing is drawn.
+   */
+  repeat(ref: string, rows: { key: string; value?: any; self?: Record<string, any>; parts?: { ref: string; attrs: Record<string, any> }[]; clickable?: boolean }[]): this {
+    if (!this.native) reportDegraded("feature", "art", "not_implemented");
+    else this._art(() => abi.art.repeat(this.id, ref, clone(rows)));
+    return this;
+  }
+
+  /**
+   * Makes the group `ref` a clickable region with hover feedback and keyboard operation. The handler gets
+   * the `hit` event: `value` is `{ref, key, value, x, y}` with the click's position in the drawing's units.
+   * A second call for the same `ref` replaces the first.
+   *
+   * @param ref The group's id.
+   * @param opts `hoverFill`, `downScale`, `name` (the accessible name), `key` (the keyboard letter), `value`
+   *   (the key the hit raises).
+   * @param handler Called on a hit.
+   * @returns A function that removes the region.
+   * @degrades The handler is kept, `fire` can run it, and `hit` is reported once as not implemented.
+   */
+  hit(ref: string, opts: { hoverFill?: string; downScale?: string; name?: string; key?: string; value?: string } = {}, handler: Handler = () => undefined): () => void {
+    this._hits.set(ref, { opts, handler });
+    if (!this.native) reportDegraded("feature", "hit", "not_implemented");
+    else this._art(() => abi.art.hit(this.id, ref, { ...opts }, dispatcher()));
+    return () => {
+      this._hits.delete(ref);
+    };
+  }
+
+  /**
+   * Runs a hit region's handler as if it was clicked: the way a script (or a keyboard fallback on a host
+   * without art) operates a region.
+   *
+   * @param ref The group's id.
+   * @param extra Extra fields of the event value, such as `x` and `y`.
+   */
+  fire(ref: string, extra: Record<string, any> = {}): void {
+    const h = this._hits.get(ref);
+    if (!h) return;
+    const value = { ref, key: h.opts.value ?? ref, ...extra };
+    const evt: UIEvent = { type: "hit", target: this as any, value, stopPropagation() {} };
+    h.handler(evt);
+  }
+
+  /**
+   * Plays a standard effect on the group `ref` (`pulse`, `blink`, ...). Named `groupEffect` because `effect`
+   * plays an effect on the element itself.
+   *
+   * @param ref The group's id.
+   * @param name One of the six standard effects.
+   * @param opts `period` in milliseconds.
+   * @returns A function that stops the effect.
+   * @degrades Reported once; nothing plays.
+   */
+  groupEffect(ref: string, name: string, opts: { period?: number } = {}): () => void {
+    if (!this.native) {
+      reportDegraded("feature", "art", "not_implemented");
+      return () => undefined;
+    }
+    let id: any = null;
+    let stopped = false;
+    this._art(() => {
+      if (!stopped) id = abi.art.effect(this.id, ref, name, { ...opts });
+    });
+    return () => {
+      stopped = true;
+      if (id !== null) abi.art.stop(id);
+    };
+  }
+}
+
+/**
+ * Makes an art element.
+ * @param props `src`, `alt`, and layout hints.
+ * @returns The element.
+ */
+export function art(props: Record<string, any> = {}): ArtElement {
+  return new ArtElement(props);
+}
+
+/**
+ * Makes a hit region on an art element: sugar for `artElement.hit`.
+ * @param a The art element.
+ * @param ref The group's id.
+ * @param opts See {@link ArtElement.hit}.
+ * @param handler Called on a hit.
+ * @returns A function that removes the region.
+ */
+export function hit(a: ArtElement, ref: string, opts: { hoverFill?: string; downScale?: string; name?: string; key?: string; value?: string } = {}, handler: Handler = () => undefined): () => void {
+  return a.hit(ref, opts, handler);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Slots and regions (amendment A6).
+
+/**
+ * A place in a chrome layout where another layout is drawn (`<slot region>`). `fill` puts a layout's root
+ * inside; `clear` empties it.
+ */
+export class Slot extends Container {
+  /** The region this slot shows (`main` unless the layout says otherwise). */
+  readonly region: string;
+  private _filled: Layout | null = null;
+
+  /**
+   * @param props `region` and layout hints.
+   */
+  constructor(props: Record<string, any> = {}) {
+    const { region, ...rest } = props;
+    super("slot", "stack", rest);
+    this.region = region ? String(region) : "main";
+    (this as any)._layout.dir = "col";
+  }
+
+  /** The layout drawn in the slot now, or null. */
+  get content(): Layout | null {
+    return this._filled;
+  }
+
+  /**
+   * Draws a layout inside the slot, replacing what was there.
+   * @param l The layout, or null to empty the slot.
+   * @returns This slot.
+   */
+  fill(l: Layout | null): this {
+    this.clear();
+    this._filled = l;
+    if (l) this.add(l.root);
+    return this;
+  }
+}
+
+/**
+ * Makes a slot.
+ * @param props `region` and layout hints.
+ * @returns The slot.
+ */
+export function slot(props: Record<string, any> = {}): Slot {
+  return new Slot(props);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Package-drawn widgets (amendment A5).
+
+const defs = new Map<string, WidgetDef>();
+
+/**
+ * Registers a package-drawn widget: SVG art with named parts driven by the instance's props, by rows and by
+ * functions. A layout node whose widget name is `def.id` is then drawn from it; on a host without art it is
+ * drawn as the first of `def.fallback` that cairn can draw.
+ *
+ * @param def The definition (see docs/layout.md for its fields).
+ */
+export function defineWidget(def: WidgetDef): void {
+  if (!def || typeof def.id !== "string" || def.id === "") throw new CairnError("BAD_WIDGET_DEF", "a widget definition needs an id");
+  defs.set(def.id, def);
+}
+
+/**
+ * The registered widget definitions' ids.
+ * @returns The ids, in registration order.
+ */
+export function widgetDefs(): string[] {
+  return [...defs.keys()];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Building elements from compiled nodes.
+
+type Maker = (p: Record<string, any>, kids: Element[]) => Element;
+
+const NUMBER_PROPS = new Set(["gap", "pad", "size", "weight", "min", "max", "step", "samples", "value", "cols", "range", "scale", "period"]);
+const BOOL_PROPS = new Set(["selectable", "enabled", "readonly", "vertical", "follow", "wrap", "visible"]);
+
+const MAKERS: Record<string, Maker> = {
+  vbox: (p, k) => Stack({ ...p, dir: "col" }, ...k),
+  hbox: (p, k) => Stack({ ...p, dir: "row" }, ...k),
+  stack: (p, k) => Stack(p, ...k),
+  grid: (p, k) => Grid(p, ...k),
+  tabs: (p, k) => Tabs(p, ...k),
+  frame: (p, k) => Frame(p, ...k),
+  slot: (p) => slot(p),
+  label: (p) => Label(p),
+  button: (p) => Button(p),
+  bar: (p) => Bar(p),
+  gauge: (p) => Gauge(p),
+  graph: (p) => Graph(p),
+  table: (p) => Table(p),
+  list: (p) => List(p),
+  log: (p) => Log(p),
+  slider: (p) => Slider(p) as unknown as Element,
+  toggle: (p) => Toggle(p),
+  joystick: (p) => Joystick(p) as unknown as Element,
+  lights: (p) => Lights(p) as unknown as Element,
+  radar: (p) => Radar(p),
+  viewscreen: (p) => Viewscreen(p),
+  textport: (p) => Textport(p),
+  console: (p) => Console(p),
+  input: (p) => Input(p),
+  tree: (p) => Tree(p),
+  editor: (p) => Editor(p),
+  elbow: (p) => Elbow(p),
+  band: (p) => Band(p),
+  image: (p) => Image({ alt: p.id || "image", ...p }),
+  scene: (p) => Scene(p),
+};
+
+function coerce(prop: string, v: string): any {
+  if (NUMBER_PROPS.has(prop) && /^-?\d+(\.\d+)?$/.test(v)) return Number(v);
+  if (BOOL_PROPS.has(prop) && (v === "true" || v === "false")) return v === "true";
+  return v;
+}
+
+/**
+ * What a layout needs from the script that loads it.
+ *
+ * - `data(pkg)`: the current document of a wire package (default: `gnext.data`).
+ * - `fns`: the functions the layout names, `fn(data, arg)`.
+ * - `send(verb, args)`: sends a command (default: `gnext.send`).
+ * - `views`: the other layouts a `show` action or `Layout.show` can draw into a slot, by view name.
+ * - `onShow(view)`: called when a view is shown.
+ * - `themeState`: when true, a palette change also sets the host theme's named state of that name.
+ */
+export interface LayoutOptions {
+  data?: (pkg: string) => any;
+  fns?: Record<string, (data: any, arg?: any) => any>;
+  send?: (verb: string, args: any) => void;
+  views?: Record<string, CLayout | { layout: CLayout; fns?: LayoutOptions["fns"] }>;
+  onShow?: (view: string) => void;
+  /** Packages the layout's functions read that no binding names; `watch` refreshes the layout when they change. */
+  reads?: string[];
+  themeState?: boolean;
+  recolour?: "full" | "edge" | "off";
+  /** @internal */
+  _inSlot?: boolean;
+}
+
+function defaultSend(verb: string, args: any): void {
+  const g = (globalThis as any).gnext;
+  if (g && typeof g.send === "function") g.send(verb, args);
+  else abi.log("warn", `cairn.layout: no sender for command ${verb}`);
+}
+
+/**
+ * A loaded layout: the element tree built from a compiled layout, with its bindings, actions, palette, art
+ * and widgets live. Call `refresh` after data changes (or let `watch` do it).
+ */
+export class Layout {
+  /** The layout's id. */
+  readonly id: string;
+  /** The root element; add it to a window or a slot with `mount`. */
+  readonly root: Container;
+  /** The packages the layout reads. */
+  readonly reads: string[];
+  /** Where the compiled layout came from: the host's parser, a compiled file, or script parsing of the XML. */
+  source: "native" | "compiled" | "parsed" = "compiled";
+  /** @internal */
+  _local = new Set<string>();
+  private _spec: CLayout;
+  private _opts: LayoutOptions;
+  private _byId = new Map<string, Element>();
+  private _fnNodes = new Set<string>();
+  private _fnLast = new Map<string, string>();
+  private _tplNodes = new Map<string, any>();
+  private _palette: Palette | null = null;
+  private _artEl: ArtElement | null = null;
+  private _instances: DefInstance[] = [];
+  private _anims = new Map<string, { when: CValue; whenIn?: string[]; effect: string; period?: number; target: string; stop: (() => void) | null }>();
+  private _slots: Slot[] = [];
+  private _children = new Map<string, Layout>();
+  private _shown: string | null = null;
+  private _hitTokens: { ref: string; hit: CHit }[] = [];
+  private _partTokens: { ref: string; attr: string; token: string }[] = [];
+  private _partsLast = new Map<string, string>();
+  private _mounted = false;
+  private _dead = false;
+  private _paletteApplied = false;
+
+  /** @internal Use `layout.load`. */
+  constructor(spec: CLayout, opts: LayoutOptions) {
+    if (!spec || spec.kind !== "layout" || !Array.isArray(spec.screens) || spec.screens.length === 0) {
+      throw new CairnError("BAD_LAYOUT", "cairn.layout.load needs a compiled layout with at least one screen");
+    }
+    this._spec = spec;
+    this._opts = opts;
+    this.id = spec.id;
+    for (const p of spec.local || []) this._local.add(p);
+    this._local.add("UI");
+    this._local.add("Nav");
+    for (const p of Object.keys(localDocs)) this._local.add(p);
+    const reads = new Set<string>();
+    scan(spec, reads);
+    this.reads = [...reads];
+    if (spec.palettes) {
+      this._palette = new Palette(spec.palettes, spec.tokens || {});
+      if (opts.recolour) this._palette.recolour = opts.recolour;
+    }
+    const screen = spec.screens[0];
+    screen.root = screen.root || []; // older compiled forms wrote an empty root as null
+    const rootId = `${spec.id}`;
+    if (spec.art) {
+      const a = new ArtElement({ id: rootId, src: spec.art, alt: spec.id });
+      this._artEl = a;
+      this.root = a;
+      for (let i = 0; i < screen.root.length; i++) {
+        const el = this._build(screen.root[i], String(i), "col", true);
+        if (el) a.add(el);
+      }
+    } else {
+      const root = Stack({ id: rootId, dir: "col" });
+      this.root = root;
+      for (let i = 0; i < screen.root.length; i++) {
+        const el = this._build(screen.root[i], String(i), "col", false);
+        if (el) root.add(el);
+      }
+    }
+    this._byId.set(rootId, this.root);
+    this._wireArt();
+    live.add(this);
+    this.refresh();
+  }
+
+  // --- reading values ---
+
+  /** The document of a package: local ones from this module, the rest from the host. */
+  private _doc(pkg: string): any {
+    if (this._local.has(pkg) || pkg in localDocs) return localDocs[pkg];
+    if (this._opts.data) return this._opts.data(pkg);
+    const g = (globalThis as any).gnext;
+    return g && typeof g.data === "function" ? g.data(pkg) : undefined;
+  }
+
+  /**
+   * The snapshot a function receives: `data[pkg]` is the current document of any package, local or wire. The
+   * packages the layout names are listed up front; any other package is read when the function asks for it.
+   */
+  snapshot(): Record<string, any> {
+    const known: Record<string, any> = {};
+    for (const p of this.reads) known[p] = this._doc(p);
+    for (const p of Object.keys(localDocs)) known[p] = localDocs[p];
+    for (const p of this._opts.reads || []) known[p] = this._doc(p);
+    return new Proxy(known, { get: (t, k) => (typeof k === "string" ? (k in t ? t[k] : this._doc(k)) : undefined) });
+  }
+
+  /**
+   * Resolves a compiled value now.
+   * @param v The value.
+   * @param ctx `{event, prop, row, key, index}`; the event of an action, or a widget part's context.
+   * @returns The value.
+   */
+  resolve(v: CValue | undefined, ctx: { event?: any; prop?: any; row?: any; key?: any; index?: number; ref?: string } = {}): any {
+    if (!isBound(v)) return v;
+    if (isTemplate(v)) return render(v, (pkg, path) => lookup(this._doc(pkg), path));
+    if (v.bind) return lookup(this._doc(v.bind.pkg), v.bind.path);
+    if (v.fn !== undefined) {
+      const fn = this._opts.fns?.[v.fn];
+      if (!fn) return undefined;
+      return fn(this.snapshot(), ctx.event !== undefined ? ctx.event : ctx);
+    }
+    if (v.token !== undefined) return this._palette?.token(v.token);
+    if (v.event !== undefined) return lookup(ctx.event, v.event);
+    if (v.prop !== undefined) return lookup(ctx.prop, v.prop);
+    if (v.row !== undefined) return v.row === "$key" ? ctx.key : lookup(ctx.row, v.row);
+    return undefined;
+  }
+
+  private _resolveArgs(args: any, event: any): any {
+    if (isBound(args) && (args.fn !== undefined || args.bind || args.tpl || args.event !== undefined || args.token !== undefined)) return this.resolve(args, { event });
+    if (Array.isArray(args)) return args.map((a) => this._resolveArgs(a, event));
+    if (isObj(args)) {
+      const out: Record<string, any> = {};
+      for (const k of Object.keys(args)) out[k] = this._resolveArgs(args[k], event);
+      return out;
+    }
+    return args;
+  }
+
+  // --- building ---
+
+  /** The id of a node: its own id inside this layout, or its path. */
+  private _nid(n: CNode, path: string): string {
+    return `${this.id}:${n.id !== undefined && n.id !== "" ? n.id : path}`;
+  }
+
+  private _build(n: CNode, path: string, parentDir: "row" | "col", onArt: boolean): Element | null {
+    const id = this._nid(n, path);
+    const props: Record<string, any> = { id };
+    const layout: Record<string, any> = {};
+    const binds: [string, CValue][] = [];
+    const follows: [string, string][] = [];
+    const raw = n.props || {};
+    let fallback: string[] = [];
+    for (const k of Object.keys(raw)) {
+      const v = raw[k];
+      if (k === "fallback") {
+        if (typeof v === "string") fallback = v.split(/\s+/).filter(Boolean);
+        continue;
+      }
+      if (isBound(v)) {
+        if (v.bind || v.tpl || v.fn !== undefined) binds.push([k, v]);
+        else if (v.token !== undefined) follows.push([k, v.token]);
+        continue;
+      }
+      const val = coerce(k, String(v));
+      switch (k) {
+        case "weight":
+          layout.grow = val;
+          break;
+        case "size":
+          layout.size = parentDir === "row" ? { w: unit(val) } : { h: unit(val) };
+          break;
+        case "gap":
+        case "pad":
+          layout[k] = unit(val);
+          break;
+        case "style":
+          props.role = val;
+          break;
+        case "show-if":
+          binds.push(["visible", val as any]);
+          break;
+        default:
+          props[k] = val;
+      }
+    }
+    for (const [k, v] of binds) {
+      if (k === "show-if") continue;
+    }
+    // `show-if` with a fixed value hides or shows the node outright.
+    if (typeof raw["show-if"] === "string") {
+      const idx = binds.findIndex(([k]) => k === "visible");
+      if (idx >= 0) binds.splice(idx, 1);
+      if (!truthy(raw["show-if"])) props.visible = false;
+    }
+    if (isBound(raw["show-if"])) {
+      const v = raw["show-if"] as any;
+      if (v.bind || v.tpl || v.fn !== undefined) binds.push(["visible", v]);
+    }
+    if (n.anchor) layout.anchor = n.anchor;
+    if (Object.keys(layout).length) props.layout = layout;
+    if (n.columns) props.columns = n.columns.map((c) => ({ ...c }));
+
+    const dir: "row" | "col" = n.w === "hbox" ? "row" : "col";
+    const def = defs.get(n.w);
+    let el: Element | null = null;
+    let kids: Element[] = [];
+    if (def && abi.art.available) {
+      // A package-drawn widget is an art element; its props are read by the layout (DefInstance), not sent to the host.
+      el = this._buildDefInstance(def, n, { id, ...(props.layout ? { layout: props.layout } : {}), ...(props.visible === false ? { visible: false } : {}) }, id);
+      for (let i = binds.length - 1; i >= 0; i--) if (binds[i][0] !== "visible") binds.splice(i, 1);
+      follows.length = 0;
+    } else {
+      const names = def ? fallbackNames(def.fallback) : [n.w, ...fallback];
+      if (def) reportDegraded("widget", def.id, "unsupported_widget");
+      const w = names.find((x) => MAKERS[x]);
+      if (!w) {
+        reportDegraded("widget", n.w, "unsupported_widget");
+        const text = typeof raw.label === "string" ? raw.label : typeof raw.text === "string" ? raw.text : n.w;
+        el = MAKERS.label({ id, text }, []);
+      } else {
+        if (w !== n.w && !def) reportDegraded("widget", n.w, "unsupported_widget");
+        if (w === "vbox" || w === "hbox" || w === "stack" || w === "grid" || w === "tabs" || w === "frame") {
+          const d = w === "hbox" ? "row" : "col";
+          kids = (n.children || []).map((c, i) => this._build(c, `${path}.${i}`, d, onArt)).filter(Boolean) as Element[];
+        }
+        el = MAKERS[w](props, kids);
+        if (w === "slot") this._slots.push(el as Slot);
+      }
+      // children of a node that is not a container are dropped (the compiler only nests containers).
+    }
+    if (!el) return null;
+    this._byId.set(id, el);
+    for (const [k, v] of binds) this._bindProp(el, id, k, v);
+    for (const [k, t] of follows) this._followToken(el, k, t);
+    if (n.on && n.on.length) this._wireActions(el, n.on);
+    return el;
+  }
+
+  private _bindProp(el: Element, id: string, prop: string, v: CValue): void {
+    if (!isBound(v)) return;
+    if (isTemplate(v)) {
+      this._bindTemplate(el, id, prop, v);
+    } else if (v.bind) {
+      el.bind(prop, this._source(v.bind.pkg, v.bind.path));
+    } else if (v.fn !== undefined) {
+      this._fnNodes.add(v.fn);
+      el.bind(prop, `data:${fnPath(this.id, v.fn)}`);
+    }
+  }
+
+  /**
+   * A filtered binding or a template (amendment A11). Native when the host's expression language has what it
+   * needs: one `computed` expression over the bound sources, evaluated by the host with no script. Otherwise it
+   * degrades: the value is computed in script on every refresh, like a `{fn}`, and reported once.
+   */
+  private _bindTemplate(el: Element, id: string, prop: string, v: any): void {
+    const native = nativeExpr(v, abi.expr ? abi.expr.functions : BASE_FUNCTIONS, (pkg, path) => this._source(pkg, path));
+    if (native) {
+      el.bind(prop, new Computed(native.expr, native.vars));
+      return;
+    }
+    reportDegraded("feature", "template", "not_implemented");
+    const name = `_t${this._tplNodes.size}`;
+    this._tplNodes.set(name, v);
+    el.bind(prop, `data:${fnPath(this.id, name)}`);
+    void id;
+  }
+
+  private _source(pkg: string, path: string): string {
+    const local = this._local.has(pkg) || pkg in localDocs;
+    return `${local ? "data" : "gmcp"}:${pkg}${path ? "." + path : ""}`;
+  }
+
+  private _followToken(el: Element, prop: string, token: string): void {
+    if (!this._palette) return;
+    this._palette.follow(token, (value) => el.set({ [prop]: value }));
+  }
+
+  // --- art: parts, hits and animations ---
+
+  private _wireArt(): void {
+    const a = this._artEl;
+    const spec = this._spec;
+    if (!a) {
+      if (spec.parts?.length || spec.hits?.length || spec.animate?.length) {
+        reportDegraded("feature", "art", "not_implemented");
+      }
+      this._wireAnimations(null);
+      return;
+    }
+    for (const p of spec.parts || []) {
+      for (const attr of ["fill", "stroke"] as const) {
+        const v = p[attr];
+        if (v === undefined) continue;
+        if (isBound(v) && v.token !== undefined) this._partTokens.push({ ref: p.ref, attr, token: v.token });
+        else if (isBound(v)) this._partTokens.push({ ref: p.ref, attr, token: "" }), this._partsLast.delete(p.ref);
+        else a.part(p.ref, { [attr]: v });
+      }
+    }
+    for (const h of spec.hits || []) {
+      this._hitTokens.push({ ref: h.ref, hit: h });
+      this._registerHit(a, h);
+    }
+    this._wireAnimations(a);
+  }
+
+  private _registerHit(a: ArtElement, h: CHit): void {
+    const opts: any = {};
+    const hover = isBound(h.hoverFill) ? this.resolve(h.hoverFill) : h.hoverFill;
+    if (hover !== undefined) opts.hoverFill = hover;
+    if (h.downScale !== undefined) opts.downScale = h.downScale;
+    if (h.name !== undefined) opts.name = h.name;
+    if (h.key !== undefined) opts.key = h.key;
+    if (h.value !== undefined) opts.value = h.value;
+    a.hit(h.ref, opts, (e: UIEvent) => {
+      const v = (e.value || {}) as any;
+      const ev = { key: v.key ?? h.value ?? h.ref, id: h.ref, value: v.value, x: v.x, y: v.y };
+      this._runActions(h.on || [], ev, null);
+    });
+  }
+
+  private _wireAnimations(a: ArtElement | null): void {
+    for (const an of this._spec.animate || []) {
+      const key = `${an.ref}|${an.effect}`;
+      const nodeId = `${this.id}:${an.ref}`;
+      this._anims.set(key, { when: an.when as CValue, whenIn: an.whenIn, effect: an.effect, period: an.period, target: this._byId.has(nodeId) ? nodeId : "", stop: null });
+    }
+    void a;
+  }
+
+  // --- widget definitions ---
+
+  private _buildDefInstance(def: WidgetDef, n: CNode, props: Record<string, any>, id: string): Element {
+    const { src: _s, ...rest } = props;
+    void _s;
+    const el = new ArtElement({ ...rest, src: def.art, alt: def.id });
+    const inst = new DefInstance(this, def, n, el);
+    this._instances.push(inst);
+    for (const h of def.hits || []) {
+      el.hit(h.ref, { hoverFill: isBound(h.hoverFill) ? undefined : (h.hoverFill as string | undefined), name: h.name, value: h.value }, (e: UIEvent) => {
+        const v = (e.value || {}) as any;
+        const ev = { key: v.key ?? h.value ?? h.ref, id: h.ref, value: v.value, x: v.x, y: v.y };
+        for (const a of h.on || []) {
+          if (a.emit) this._emitOn(el, a.emit, ev);
+          else this._runActions([a], ev, el);
+        }
+      });
+    }
+    void id;
+    return el;
+  }
+
+  /** Raises an event on an element, as the host would; its actions and listeners run. @internal */
+  _emitOn(el: Element, name: string, ev: { key?: any; value?: any; id?: string; x?: number; y?: number }): void {
+    const evt: any = { type: name, target: el, value: ev.value, key: ev.key, item: ev.value, x: ev.x, y: ev.y, stopPropagation() {} };
+    dispatchEvent(el, evt);
+  }
+
+  // --- actions (3.2.6, amendments A2 and A3) ---
+
+  private _wireActions(el: Element, actions: CAction[]): void {
+    const byEvent = new Map<string, CAction[]>();
+    for (const a of actions) {
+      const l = byEvent.get(a.event) || [];
+      l.push(a);
+      byEvent.set(a.event, l);
+    }
+    for (const [event, list] of byEvent) {
+      el.on(event, (e: UIEvent) => {
+        if (e.target !== el && (e as any).key === undefined && event !== "click") return;
+        this._runActions(list, eventOf(e, el), el);
+      });
+    }
+  }
+
+  private _runActions(list: CAction[], ev: any, use: Element | null): void {
+    for (const a of list) {
+      if (a.emit !== undefined) {
+        if (use) this._emitOn(use, a.emit, ev);
+        continue;
+      }
+      if (a.show !== undefined) {
+        this.show(String(this.resolve(a.show, { event: ev })));
+        continue;
+      }
+      if (a.set !== undefined) {
+        const path = a.set.includes(":") ? a.set.slice(a.set.indexOf(":") + 1) : a.set.replace(/^ui\./, "");
+        ui.set(path, this.resolve(a.to, { event: ev }));
+        continue;
+      }
+      if (a.cmd !== undefined) {
+        const args = a.args === undefined ? {} : this._resolveArgs(a.args, ev);
+        (this._opts.send || defaultSend)(a.cmd, args);
+      }
+    }
+  }
+
+  /**
+   * Runs an element's event programmatically: the same path a host event takes. For scripts, tests, and a
+   * keyboard fallback on a host without hit regions.
+   *
+   * @param node The node's id as written in the layout (`hull`), or its path (`0.1`).
+   * @param name The event name.
+   * @param payload `{key, value, x, y}`.
+   */
+  event(node: string, name: string, payload: { key?: any; value?: any; x?: number; y?: number } = {}): void {
+    const el = this._byId.get(`${this.id}:${node}`) || this._byId.get(node);
+    if (!el) return;
+    this._emitOn(el, name, { ...payload, id: el.id });
+  }
+
+  /**
+   * Finds an element of the layout by the id written in the layout.
+   * @param id The node id.
+   * @returns The element, or undefined.
+   */
+  element(id: string): Element | undefined {
+    return this._byId.get(`${this.id}:${id}`) || this._byId.get(id);
+  }
+
+  // --- the recompute ---
+
+  /**
+   * Recomputes everything that depends on data: the palette, colours that follow tokens, the values of
+   * `{fn}` bindings, package-drawn widgets and effects. It runs once per call; script data changes should call it
+   * once per turn (`watch` does). Values are written only when they changed.
+   *
+   * @returns This layout.
+   */
+  refresh(): this {
+    if (this._dead) return this;
+    const snap = this.snapshot();
+    // 1. the palette
+    const pal = this._palette;
+    if (pal) {
+      const by = this._spec.palettes?.by;
+      const key = by ? lookup(this._doc(by.pkg), by.path) : undefined;
+      const changed = pal.use(key === undefined || key === null ? pal.spec.default : String(key));
+      if (changed || !this._paletteApplied) {
+        this._paletteApplied = true;
+        pal._apply();
+        this._applyPartTokens();
+        if (this._opts.themeState && abi.wm.theme.state) abi.wm.theme.state(pal.key);
+        const a = this._artEl;
+        if (a) for (const h of this._hitTokens) if (isBound(h.hit.hoverFill)) this._registerHit(a, h.hit);
+      }
+    }
+    // 2. derived values of {fn} bindings
+    for (const name of this._fnNodes) {
+      const fn = this._opts.fns?.[name];
+      if (!fn) continue;
+      let v: any;
+      try {
+        v = fn(snap);
+      } catch (e) {
+        abi.log("error", `cairn.layout: ${name}: ${String(e)}`);
+        continue;
+      }
+      const j = JSON.stringify(v === undefined ? null : v);
+      if (this._fnLast.get(name) !== j) {
+        this._fnLast.set(name, j);
+        dataApi.set(fnPath(this.id, name), v === undefined ? null : v);
+      }
+    }
+    // 2b. templates the host cannot evaluate natively (A11 degrade path)
+    for (const [name, tv] of this._tplNodes) {
+      const text = render(tv, (pkg, path) => lookup(this._doc(pkg), path));
+      if (this._fnLast.get(name) !== text) {
+        this._fnLast.set(name, text);
+        dataApi.set(fnPath(this.id, name), text);
+      }
+    }
+    // 3. package-drawn widgets
+    for (const inst of this._instances) inst.update();
+    // 4. effects
+    this._runAnimations();
+    // 5. slots keep their content current
+    for (const c of this._children.values()) c.refresh();
+    return this;
+  }
+
+  private _applyPartTokens(): void {
+    const a = this._artEl;
+    if (!a || !this._palette) return;
+    for (const pt of this._partTokens) {
+      if (pt.token === "") continue;
+      const value = this._palette.token(pt.token);
+      if (value === undefined) continue;
+      const k = `${pt.ref}|${pt.attr}`;
+      if (this._partsLast.get(k) === value) continue;
+      this._partsLast.set(k, value);
+      a.part(pt.ref, { [pt.attr]: value });
+    }
+  }
+
+  private _runAnimations(): void {
+    const a = this._artEl;
+    for (const [key, an] of this._anims) {
+      let on: boolean;
+      if (an.whenIn && an.whenIn.length) {
+        // when-in: plays while the bound value, as text and ignoring case, is one of the listed strings
+        const raw = this.resolve(an.when);
+        const text = raw === undefined ? undefined : valueText(raw).toLowerCase();
+        on = text !== undefined && an.whenIn.some((w) => w.toLowerCase() === text);
+      } else on = truthy(this.resolve(an.when));
+      if (on && an.stop === null) {
+        const ref = key.split("|")[0];
+        if (an.target) {
+          const el = this._byId.get(an.target)!;
+          const h = el.effect(an.effect, { period: an.period });
+          an.stop = () => h.stop?.();
+        } else if (a) {
+          an.stop = a.groupEffect(ref, an.effect, { period: an.period });
+        } else {
+          an.stop = () => undefined;
+        }
+      } else if (!on && an.stop !== null) {
+        an.stop();
+        an.stop = null;
+      }
+    }
+  }
+
+  /**
+   * Subscribes the layout to a script's data events: every package the layout reads, and every local one,
+   * refreshes it. Returns a function that removes the subscriptions.
+   *
+   * @param g The script's `gnext` object (`gnext.on("data", pkg, fn)`, `gnext.off`).
+   * @returns Stops watching.
+   */
+  watch(g: { on: (kind: string, pkg: string, fn: (...a: any[]) => void) => any; off?: (h: any) => void }): () => void {
+    const handles: any[] = [];
+    let queued = false;
+    const kick = () => {
+      if (queued) return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        this.refresh();
+      });
+    };
+    const all = new Set([...this.reads, ...(this._opts.reads || [])]);
+    for (const p of all) if (!this._local.has(p)) handles.push(g.on("data", p, kick));
+    return () => handles.forEach((h) => g.off && g.off(h));
+  }
+
+  // --- views and slots (A6) ---
+
+  /**
+   * Draws another view in this layout's slot (the slot whose region is `main`) and calls `onShow`. The view
+   * is a layout of `opts.views`; it is loaded once and kept. `Nav:views` is republished with the view marked
+   * active.
+   *
+   * @param view The view's name.
+   * @returns This layout.
+   */
+  show(view: string): this {
+    const entry = this._opts.views?.[view];
+    this._shown = view;
+    if (entry) {
+      let child = this._children.get(view);
+      if (!child) {
+        const spec = "layout" in entry && (entry as any).layout ? (entry as any).layout : (entry as CLayout);
+        const fns = "layout" in entry && (entry as any).layout ? (entry as any).fns : undefined;
+        child = new Layout(spec, { ...this._opts, fns: fns || this._opts.fns, _inSlot: true });
+        this._children.set(view, child);
+      }
+      for (const s of this._slots) if (s.region === "main") s.fill(child);
+      child.refresh();
+    }
+    if (this._opts.views) {
+      const title = (name: string): string => name.charAt(0).toUpperCase() + name.slice(1);
+      const nav: Record<string, any> = { views: Object.keys(this._opts.views).map((name) => ({ name, title: title(name), active: name === view })) };
+      if (view in this._opts.views) nav.active = { name: view, title: title(view) };
+      publish("Nav", nav);
+    }
+    if (this._opts.onShow) this._opts.onShow(view);
+    return this;
+  }
+
+  /** The view shown in the slot now, or null. */
+  get shown(): string | null {
+    return this._shown;
+  }
+
+  /**
+   * The name of the palette in force, or null if the layout has none.
+   * @returns The palette's name.
+   */
+  palette(): string | null {
+    return this._palette ? this._palette.key : null;
+  }
+
+  /** The layout's palette object, or null. */
+  get palettes(): Palette | null {
+    return this._palette;
+  }
+
+  /**
+   * Adds the layout's root to a container (a window or a slot).
+   * @param target The container.
+   * @returns This layout.
+   * @throws {CairnError} `TEXTPORT_REQUIRED` for a layout whose screen says `textport="none"` that is not in a slot.
+   */
+  mount(target: Container): this {
+    if (this._spec.screens[0].textport === "none" && !this._opts._inSlot && !(target instanceof Slot)) {
+      throw new CairnError("TEXTPORT_REQUIRED", `layout ${this.id} has textport="none" and must be drawn in a slot`);
+    }
+    target.add(this.root);
+    this._mounted = true;
+    flush();
+    return this;
+  }
+
+  /**
+   * Removes the layout's root from its container.
+   * @returns This layout.
+   */
+  unmount(): this {
+    if (this.root.parent) this.root.parent.remove(this.root);
+    this._mounted = false;
+    return this;
+  }
+
+  /** Stops effects, removes the root and forgets the layout. */
+  destroy(): void {
+    this._dead = true;
+    for (const an of this._anims.values()) if (an.stop) an.stop();
+    for (const c of this._children.values()) c.destroy();
+    this.root.dispose();
+    live.delete(this);
+  }
+}
+
+/** A widget definition in use: it recomputes its parts and rows from the instance's props and data. */
+class DefInstance {
+  private _last = new Map<string, string>();
+  constructor(private layout: Layout, private def: WidgetDef, private node: CNode, private el: ArtElement) {}
+
+  private _props(): Record<string, any> {
+    const out: Record<string, any> = {};
+    for (const p of this.def.props || []) out[p.name] = p.default;
+    const raw = this.node.props || {};
+    for (const k of Object.keys(raw)) out[k] = this.layout.resolve(raw[k] as CValue);
+    return out;
+  }
+
+  private _attrs(m: Record<string, CValue>, ctx: any): Record<string, any> {
+    const out: Record<string, any> = {};
+    for (const k of Object.keys(m)) {
+      let v = this.layout.resolve(m[k], ctx);
+      if (typeof v === "string" && v.startsWith("@")) v = this.layout.resolve({ token: v.slice(1) }) ?? v;
+      if (v !== undefined && v !== null) out[k] = v;
+    }
+    return out;
+  }
+
+  update(): void {
+    const prop = this._props();
+    for (const p of this.def.parts || []) {
+      const attrs = this._attrs(p.attrs, { prop, ref: p.ref });
+      const k = `part|${p.ref}`;
+      const j = JSON.stringify(attrs);
+      if (this._last.get(k) !== j) {
+        this._last.set(k, j);
+        this.el.part(p.ref, attrs);
+      }
+    }
+    for (const rep of this.def.repeats || []) {
+      const rows = rowList(this.layout.resolve(rep.rows, { prop }));
+      const out = rows.map((r, i) => {
+        const ctx = { prop, row: r.value, key: r.key, index: i };
+        const row: any = { key: r.key, value: r.value, clickable: (rep.on || []).length > 0 };
+        const parts: { ref: string; attrs: Record<string, any> }[] = [];
+        for (const p of rep.parts || []) {
+          const attrs = this._attrs(p.attrs, { ...ctx, ref: p.ref || "" });
+          if (p.ref) parts.push({ ref: p.ref, attrs });
+          else row.self = { ...(row.self || {}), ...attrs };
+        }
+        if (parts.length) row.parts = parts;
+        return row;
+      });
+      const k = `rep|${rep.ref}`;
+      const j = JSON.stringify(out);
+      if (this._last.get(k) !== j) {
+        this._last.set(k, j);
+        this.el.repeat(rep.ref, out);
+        this._wireRowHits(rep);
+      }
+    }
+  }
+
+  private _wired = new Set<string>();
+  private _wireRowHits(rep: NonNullable<WidgetDef["repeats"]>[number]): void {
+    if (this._wired.has(rep.ref) || !(rep.on && rep.on.length)) return;
+    this._wired.add(rep.ref);
+    this.el.on("hit", (e: UIEvent) => {
+      const v = (e.value || {}) as any;
+      if (v.repeat !== rep.ref) return;
+      const ev = { key: v.key, id: this.node.id, value: v.value, x: v.x, y: v.y };
+      for (const a of rep.on || []) {
+        if (a.emit) this.layout._emitOn(this.el, a.emit, ev);
+      }
+    });
+  }
+}
+
+function unit(n: any): string {
+  return typeof n === "number" ? `${n}u` : String(n);
+}
+
+function fnPath(layoutId: string, name: string): string {
+  return `_fn.${layoutId}.${name}`;
+}
+
+function fallbackNames(f: WidgetDef["fallback"]): string[] {
+  if (!f) return ["label"];
+  return Array.isArray(f) ? f : String(f).split(/\s+/).filter(Boolean);
+}
+
+/** The event an action sees: `{key, value, id, x, y}`, from a cairn event. @internal */
+export function eventOf(e: any, el?: Element): { key: any; value: any; id?: string; x?: number; y?: number } {
+  const item = e.item !== undefined ? e.item : undefined;
+  let key = e.key;
+  if (key === undefined) {
+    if (isObj(item)) key = item.key ?? item.id ?? item.name;
+    else if (item !== undefined) key = item;
+    else if (typeof e.value === "string" || typeof e.value === "number") key = e.value;
+  }
+  return { key, value: e.value !== undefined ? e.value : item, id: el ? el.id : undefined, x: e.x, y: e.y };
+}
+
+/** Collects the packages a compiled layout reads. */
+function scan(v: any, out: Set<string>): void {
+  if (Array.isArray(v)) {
+    v.forEach((x) => scan(x, out));
+  } else if (isObj(v)) {
+    if (isObj(v.bind) && typeof v.bind.pkg === "string") out.add(v.bind.pkg);
+    if (isObj(v.by) && typeof v.by.pkg === "string") out.add(v.by.pkg);
+    for (const k of Object.keys(v)) scan(v[k], out);
+  }
+}
+
+/**
+ * Evaluates a filtered binding or a template (amendment A11) in script: the reference semantics, used for
+ * action arguments and as the degrade path of a prop the host cannot evaluate natively.
+ *
+ * @param v A compiled value: `{bind, filters}` or `{tpl}`.
+ * @param read Reads `(pkg, path)` from the data; undefined when missing.
+ * @returns The text.
+ *
+ * @example
+ * cairn.layout.renderTemplate({ tpl: ["SHLD ", { bind: { pkg: "S", path: "p" }, filters: ["%d"] }, "%"] }, (p, x) => doc[p][x]);
+ */
+export function renderTemplate(v: any, read: (pkg: string, path: string) => unknown): string {
+  return render(v, read);
+}
+
+/**
+ * The native expression of a filtered binding or a template, as `load` binds it: `{expr, vars}` for
+ * `computed(expr, vars)`, or null when the host's expression language lacks a function the value needs.
+ *
+ * @param v A compiled value: `{bind, filters}` or `{tpl}`.
+ * @param funcs The function names of the host's expression language (defaults to the base set).
+ * @param source Maps `(pkg, path)` to a source string; defaults to `gmcp:` for every package.
+ * @returns The expression and its vars, or null.
+ *
+ * @example
+ * cairn.layout.templateExpr({ bind: { pkg: "Space.Power", path: "w" }, filters: ["si:W"] }, ["si"]);
+ * // { expr: "si(v1, 'W')", vars: { v1: "gmcp:Space.Power.w" } }
+ */
+export function templateExpr(v: any, funcs: string[] = BASE_FUNCTIONS, source: (pkg: string, path: string) => string = (pkg, path) => `gmcp:${pkg}${path ? "." + path : ""}`): { expr: string; vars: Record<string, string> } | null {
+  return nativeExpr(v, funcs, source);
+}
+
+/**
+ * Builds a layout from its compiled form.
+ *
+ * The first screen becomes an element tree: containers (`vbox`, `hbox`, `grid`) become stacks and grids with
+ * their weights, sizes, gaps and padding; widgets are made with cairn's own constructors; bound values are
+ * bound natively (`gmcp:` for wire data, `data:` for local data) or, for `{fn}`, recomputed by `refresh` and
+ * written to a derived `data:` path; actions become element listeners; a palette, art with parts and hit
+ * regions, package-drawn widgets and slots are wired as described in docs/layout.md.
+ *
+ * @param compiled The compiled layout.
+ * @param opts What the layout needs from the script: `data`, `fns`, `send`, `views`, `onShow`.
+ * @returns The loaded layout.
+ * @throws {CairnError} `BAD_LAYOUT` for something that is not a compiled layout.
+ *
+ * @example
+ * const l = cairn.layout.load(JSON.parse(src), { fns: { onAlert }, views });
+ * l.mount(win);
+ * l.watch(gnext);
+ */
+export function load(compiled: CLayout, opts: LayoutOptions = {}): Layout {
+  return new Layout(compiled, opts);
+}
+
+/** What `loadSource` is given: the layout's XML, its compiled form, or both. */
+export interface LayoutSource {
+  xml?: string;
+  compiled?: CLayout | string;
+}
+
+/**
+ * Loads a layout from whichever form the package has, choosing the cheapest correct one:
+ *
+ * 1. the host's own parser (`abi.layout.parse`, a proposed ABI entry) if there is XML and the host has one;
+ * 2. the compiled form, if both are given and the compiled form's `sourceFnv` equals the FNV-1a of the XML
+ *    (the compiled form is current), or if only the compiled form is given;
+ * 3. otherwise the XML is parsed in script (`parseXML`). A compiled form whose hash differs is ignored: the XML
+ *    was edited by hand since it was compiled.
+ *
+ * `Layout.source` says which path was taken.
+ *
+ * @param src `{xml?, compiled?}`; `compiled` may be the object or its JSON text.
+ * @param opts As for `load`.
+ * @returns The loaded layout.
+ * @throws {CairnError} `BAD_LAYOUT` when neither form is given; `BAD_XML` for malformed XML.
+ */
+export function loadSource(src: LayoutSource, opts: LayoutOptions = {}): Layout {
+  const compiled: CLayout | undefined = typeof src.compiled === "string" ? JSON.parse(src.compiled) : src.compiled;
+  const xml = src.xml;
+  if (xml === undefined && compiled === undefined) throw new CairnError("BAD_LAYOUT", "loadSource needs xml, compiled, or both");
+  let spec: CLayout;
+  let how: "native" | "compiled" | "parsed";
+  const native = (abi as any).layout && typeof (abi as any).layout.parse === "function" ? (abi as any).layout : null;
+  if (xml !== undefined && native) {
+    const r = native.parse(xml);
+    spec = typeof r === "string" ? JSON.parse(r) : r;
+    how = "native";
+  } else if (compiled !== undefined && (xml === undefined || compiled.sourceFnv === fnv1a(xml))) {
+    spec = compiled;
+    how = "compiled";
+  } else {
+    spec = parseXML(xml as string);
+    how = "parsed";
+  }
+  const l = new Layout(spec, opts);
+  l.source = how;
+  return l;
+}
+
+/**
+ * Registers every definition of a widget-definitions file: its compiled form (`{kind: "widget-defs", defs}`) or
+ * its XML (parsed in script).
+ *
+ * @param src The compiled object, its JSON text, or the XML text.
+ * @returns The ids registered.
+ */
+export function defineWidgets(src: any): string[] {
+  let doc = src;
+  if (typeof src === "string") doc = src.trimStart().startsWith("{") ? JSON.parse(src) : parseWidgetDefsXML(src);
+  const ids: string[] = [];
+  for (const d of doc.defs || []) {
+    defineWidget(d);
+    ids.push(d.id);
+  }
+  return ids;
+}
+
+/** The layout module's public names, as installed on the cairn object. */
+export const layout = {
+  load, loadSource, parseXML, parseXMLChunked, fromDOM, parseWidgetDefsXML, fnv1a, publish, ui, palette, art, hit, slot,
+  defineWidget, defineWidgets, widgetDefs, Palette, Layout, ArtElement, Slot, PART_ATTRS, rowList, lookup,
+  renderTemplate, templateExpr,
+};
+void parseDOM;

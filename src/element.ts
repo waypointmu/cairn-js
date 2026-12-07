@@ -157,6 +157,11 @@ export class Element {
         this._layout[k] = len(v);
         setLayout();
         break;
+      case "anchor":
+        // A node on a layout's art takes the bounds of the art group it names (GMCP+ 3.2.2, `anchor`).
+        this._layout.anchor = String(v);
+        setLayout();
+        break;
       case "overflow":
       case "collapse":
       case "order":

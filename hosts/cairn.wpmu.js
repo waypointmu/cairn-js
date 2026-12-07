@@ -84,6 +84,35 @@ export const abi = {
     // setState(name, state, on): mark a state of the element as holding or not.
     ...(typeof host.ui.el?.setState === "function" ? { setState: (...a) => host.ui.el.setState(...a) } : {}),
   },
+  // art: named groups of an SVG drawing (amendments A4, A5, A7). Optional, like `anim`: available is
+  // false when the host has no `ui.art`, and cairn.layout degrades (docs/layout.md, "Host ABI additions").
+  art: {
+    available: typeof host.ui.art === "object" && host.ui.art !== null,
+    // part(name, ref, attrs): set attributes of the group `ref` of the art element `name`.
+    part: (...a) => host.ui.art.part(...a),
+    // repeat(name, ref, rows): clone the group `ref` once per row and apply each row's attributes.
+    repeat: (...a) => host.ui.art.repeat(...a),
+    // hit(name, ref, opts, callbackId): make the group `ref` clickable; the host sends a `hit` event.
+    hit: (...a) => host.ui.art.hit(...a),
+    // effect(name, ref, effect, opts): play a standard effect on a group; returns an id.
+    effect: (...a) => host.ui.art.effect(...a),
+    // stop(id): stop an effect started with effect.
+    stop: (...a) => host.ui.art.stop(...a),
+  },
+  // xml: the host's own XML parser, layer 1 of the layout loader (cairn.xml.parse). Optional: absent when the host
+  // has none, and cairn reads XML with its portable scanner. parse(text) returns the neutral DOM
+  // {name, attrs, attrOrder, children, text, line, col} (docs/layout.md) or throws an error with line and col.
+  xml: typeof host.xml === "object" && host.xml !== null && typeof host.xml.parse === "function"
+    ? { parse: (...a) => host.xml.parse(...a) } : undefined,
+  // layout: the host's own layout reader. Optional. parse(xml) returns the compiled layout (an object or JSON
+  // text) exactly as the layout compiler would; WaypointMU's engine already reads layout XML (wpmu.ui.load).
+  // It lives with the other raw primitives (ui._raw), because the library installs its own `layout` on wpmu.ui.
+  layout: typeof raw.layout === "object" && raw.layout !== null && typeof raw.layout.parse === "function"
+    ? { parse: (...a) => raw.layout.parse(...a) } : undefined,
+  // expr: which functions the host's native expression language (computed, "=<expr>") has. Optional: absent
+  // means the base set of waypointmu/ui/expr.go (min max round floor ceil abs pct str upper lower len). A host
+  // that also has fmt, si, has or coalesce lists them, and cairn.layout then emits them for filters (A11).
+  expr: Array.isArray(raw.expr?.functions) ? { functions: [...raw.expr.functions] } : undefined,
   workspace: {
     // open(spec, onEvent): open a workspace; returns its tree id.
     open: (...a) => raw.workspace.open(...a),

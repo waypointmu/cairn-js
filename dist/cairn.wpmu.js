@@ -81,6 +81,33 @@ var abi = {
     // setState(name, state, on): mark a state of the element as holding or not.
     ...typeof host.ui.el?.setState === "function" ? { setState: (...a) => host.ui.el.setState(...a) } : {}
   },
+  // art: named groups of an SVG drawing (amendments A4, A5, A7). Optional, like `anim`: available is
+  // false when the host has no `ui.art`, and cairn.layout degrades (docs/layout.md, "Host ABI additions").
+  art: {
+    available: typeof host.ui.art === "object" && host.ui.art !== null,
+    // part(name, ref, attrs): set attributes of the group `ref` of the art element `name`.
+    part: (...a) => host.ui.art.part(...a),
+    // repeat(name, ref, rows): clone the group `ref` once per row and apply each row's attributes.
+    repeat: (...a) => host.ui.art.repeat(...a),
+    // hit(name, ref, opts, callbackId): make the group `ref` clickable; the host sends a `hit` event.
+    hit: (...a) => host.ui.art.hit(...a),
+    // effect(name, ref, effect, opts): play a standard effect on a group; returns an id.
+    effect: (...a) => host.ui.art.effect(...a),
+    // stop(id): stop an effect started with effect.
+    stop: (...a) => host.ui.art.stop(...a)
+  },
+  // xml: the host's own XML parser, layer 1 of the layout loader (cairn.xml.parse). Optional: absent when the host
+  // has none, and cairn reads XML with its portable scanner. parse(text) returns the neutral DOM
+  // {name, attrs, attrOrder, children, text, line, col} (docs/layout.md) or throws an error with line and col.
+  xml: typeof host.xml === "object" && host.xml !== null && typeof host.xml.parse === "function" ? { parse: (...a) => host.xml.parse(...a) } : void 0,
+  // layout: the host's own layout reader. Optional. parse(xml) returns the compiled layout (an object or JSON
+  // text) exactly as the layout compiler would; WaypointMU's engine already reads layout XML (wpmu.ui.load).
+  // It lives with the other raw primitives (ui._raw), because the library installs its own `layout` on wpmu.ui.
+  layout: typeof raw.layout === "object" && raw.layout !== null && typeof raw.layout.parse === "function" ? { parse: (...a) => raw.layout.parse(...a) } : void 0,
+  // expr: which functions the host's native expression language (computed, "=<expr>") has. Optional: absent
+  // means the base set of waypointmu/ui/expr.go (min max round floor ceil abs pct str upper lower len). A host
+  // that also has fmt, si, has or coalesce lists them, and cairn.layout then emits them for filters (A11).
+  expr: Array.isArray(raw.expr?.functions) ? { functions: [...raw.expr.functions] } : void 0,
   workspace: {
     // open(spec, onEvent): open a workspace; returns its tree id.
     open: (...a) => raw.workspace.open(...a),
@@ -676,6 +703,10 @@ var Element = class {
       case "gap":
       case "pad":
         this._layout[k] = len(v);
+        setLayout();
+        break;
+      case "anchor":
+        this._layout.anchor = String(v);
         setLayout();
         break;
       case "overflow":
@@ -1450,6 +1481,11 @@ function Frame(props = {}, ...c) {
 }
 
 // src/widgets.ts
+function frameProps(p) {
+  const out = {};
+  for (const k of ["id", "layout", "visible"]) if (p[k] !== void 0) out[k] = p[k];
+  return out;
+}
 var ConsoleElement = class extends Element {
   constructor() {
     super(...arguments);
@@ -1701,7 +1737,7 @@ var SliderElement = class extends Container {
    * `onChange`.
    */
   constructor(p = {}) {
-    super("hbox", "row", {});
+    super("hbox", "row", frameProps(p));
     __publicField(this, "_value");
     __publicField(this, "_label");
     __publicField(this, "_min");
@@ -1774,7 +1810,7 @@ var JoystickElement = class extends Element {
    * @param p Props, such as `label`.
    */
   constructor(p = {}) {
-    super("label", "label", {});
+    super("label", "label", frameProps(p));
     __publicField(this, "_x", 0);
     __publicField(this, "_y", 0);
     reportDegraded("widget", "joystick", "unsupported_widget");
@@ -1814,7 +1850,7 @@ var LightsElement = class extends Element {
    * @param p Props: `names`, the lights to start with, all off.
    */
   constructor(p = {}) {
-    super("label", "label", {});
+    super("label", "label", frameProps(p));
     __publicField(this, "_lights", /* @__PURE__ */ new Map());
     reportDegraded("widget", "lights", "unsupported_widget");
     for (const n of p.names || []) this._lights.set(n, false);
@@ -2019,6 +2055,2017 @@ function workspace(spec) {
   return ws;
 }
 
+// src/xml.ts
+var MAX_XML_CHARS = 2 * 1024 * 1024;
+var MAX_XML_DEPTH = 64;
+var XmlError = class extends CairnError {
+  /**
+   * @param msg What is wrong.
+   * @param line The line.
+   * @param col The column.
+   */
+  constructor(msg, line, col) {
+    super("BAD_XML", `xml: line ${line}, column ${col}: ${msg}`);
+    /** The line, from 1. */
+    __publicField(this, "line");
+    /** The column in UTF-8 bytes, from 1. */
+    __publicField(this, "col");
+    this.line = line;
+    this.col = col;
+  }
+};
+function utf8Bytes(text, a, b) {
+  let n = 0;
+  for (let i = a; i < b; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 128) n += 1;
+    else if (c < 2048) n += 2;
+    else if (c >= 55296 && c <= 56319 && i + 1 < b) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
+}
+function fail(text, pos, msg) {
+  const end = Math.min(pos, text.length);
+  let line = 1;
+  let ls = text.charCodeAt(0) === 65279 ? 1 : 0;
+  for (let i = text.indexOf("\n"); i !== -1 && i < end; i = text.indexOf("\n", i + 1)) {
+    line++;
+    ls = i + 1;
+  }
+  throw new XmlError(msg, line, utf8Bytes(text, ls, end) + 1);
+}
+var NAME_START = new Uint8Array(128);
+var NAME_CHAR = new Uint8Array(128);
+for (let c = 65; c <= 90; c++) NAME_START[c] = NAME_START[c + 32] = 1;
+NAME_START[95] = NAME_START[58] = 1;
+for (let c = 0; c < 128; c++) NAME_CHAR[c] = NAME_START[c];
+for (let c = 48; c <= 57; c++) NAME_CHAR[c] = 1;
+NAME_CHAR[45] = NAME_CHAR[46] = 1;
+var isSpace = (c) => c === 32 || c === 9 || c === 10 || c === 13;
+function decode(text, raw8, pos) {
+  let out = "";
+  let from2 = 0;
+  for (let i = raw8.indexOf("&"); i !== -1; i = raw8.indexOf("&", from2)) {
+    out += raw8.slice(from2, i);
+    const semi = raw8.indexOf(";", i + 1);
+    if (semi === -1) fail(text, pos + i, "an entity has no ';'");
+    const name = raw8.slice(i + 1, semi);
+    if (name === "lt") out += "<";
+    else if (name === "gt") out += ">";
+    else if (name === "amp") out += "&";
+    else if (name === "quot") out += '"';
+    else if (name === "apos") out += "'";
+    else if (name.charCodeAt(0) === 35) {
+      const hex = name.charCodeAt(1) === 120;
+      const digits = hex ? name.slice(2) : name.slice(1);
+      let code = 0;
+      let ok = digits.length > 0 && digits.length <= 8;
+      for (let k = 0; ok && k < digits.length; k++) {
+        const d = digits.charCodeAt(k);
+        let v = -1;
+        if (d >= 48 && d <= 57) v = d - 48;
+        else if (hex && d >= 97 && d <= 102) v = d - 87;
+        else if (hex && d >= 65 && d <= 70) v = d - 55;
+        if (v < 0) ok = false;
+        else code = code * (hex ? 16 : 10) + v;
+      }
+      if (!ok || code === 0 || code > 1114111 || code >= 55296 && code <= 57343) fail(text, pos + i, "a character reference is not valid");
+      out += String.fromCodePoint(code);
+    } else fail(text, pos + i, `unknown entity &${name};`);
+    from2 = semi + 1;
+  }
+  out += from2 === 0 ? raw8 : raw8.slice(from2);
+  return norm(out);
+}
+function norm(s) {
+  return s.indexOf("\r") === -1 ? s : s.split("\r\n").join("\n").split("\r").join("\n");
+}
+var XmlScanner = class {
+  // index of the next "\n" at or after tp; -1: none
+  /** @param text The XML text. */
+  constructor(text) {
+    __publicField(this, "text", text);
+    __publicField(this, "i", 0);
+    __publicField(this, "stack", []);
+    __publicField(this, "root", null);
+    __publicField(this, "count", 0);
+    // the line/column tracker: how far it has counted, the current line, and the bytes since the line began
+    __publicField(this, "tp", 0);
+    __publicField(this, "tline", 1);
+    __publicField(this, "tcol", 0);
+    __publicField(this, "nl", -2);
+    if (text.length > MAX_XML_CHARS) fail(text, 0, `the XML is longer than ${MAX_XML_CHARS} characters`);
+    if (text.charCodeAt(0) === 65279) this.i = this.tp = 1;
+  }
+  /** True when the whole text has been read. */
+  get done() {
+    return this.root !== null && this.stack.length === 0 && this.i >= this.text.length;
+  }
+  /** The root element, once `done`. */
+  result() {
+    if (!this.done || !this.root) fail(this.text, this.i, "the XML has not been read to its end");
+    return this.root;
+  }
+  /** Moves the tracker to p (never backwards) and returns the 1-based column in UTF-8 bytes; `tline` is the line. */
+  track(p) {
+    const t = this.text;
+    if (this.nl === -2) this.nl = t.indexOf("\n");
+    while (this.nl !== -1 && this.nl < p) {
+      this.tline++;
+      this.tp = this.nl + 1;
+      this.tcol = 0;
+      this.nl = t.indexOf("\n", this.tp);
+    }
+    if (p > this.tp) {
+      this.tcol += utf8Bytes(t, this.tp, p);
+      this.tp = p;
+    }
+    return this.tcol + 1;
+  }
+  name() {
+    const t = this.text;
+    const start = this.i;
+    let i = start;
+    const c0 = t.charCodeAt(i);
+    if (!(c0 > 127 || NAME_START[c0] === 1)) fail(t, i, "a name was expected");
+    i++;
+    for (; ; ) {
+      const c = t.charCodeAt(i);
+      if (c > 127 || NAME_CHAR[c] === 1) i++;
+      else break;
+    }
+    this.i = i;
+    return t.slice(start, i);
+  }
+  skipSpace() {
+    const t = this.text;
+    let i = this.i;
+    while (isSpace(t.charCodeAt(i))) i++;
+    this.i = i;
+  }
+  addText(s) {
+    const el = this.stack[this.stack.length - 1];
+    const last = el.children[el.children.length - 1];
+    if (last && "text" in last && !("name" in last)) last.text += s;
+    else el.children.push({ text: s });
+    el.text += s;
+  }
+  /** Reads until `budgetMs` has passed (0: no limit) or the text ends. Returns true when finished. */
+  run(budgetMs = 0) {
+    const t = this.text;
+    const n = t.length;
+    const deadline = budgetMs > 0 ? Date.now() + budgetMs : 0;
+    while (this.i < n) {
+      if (deadline && (++this.count & 127) === 0 && Date.now() > deadline) return false;
+      const lt = t.indexOf("<", this.i);
+      if (lt === -1) {
+        if (this.stack.length) fail(t, n, `the element <${this.stack[this.stack.length - 1].name}> is not closed`);
+        if (this.root === null) fail(t, n, "there is no root element");
+        for (let k = this.i; k < n; k++) if (!isSpace(t.charCodeAt(k))) fail(t, k, "text after the root element");
+        this.i = n;
+        break;
+      }
+      if (lt > this.i) {
+        const seg = t.slice(this.i, lt);
+        if (this.stack.length === 0) {
+          for (let k = 0; k < seg.length; k++) if (!isSpace(seg.charCodeAt(k))) fail(t, this.i + k, this.root ? "text after the root element" : "text before the root element");
+        } else this.addText(seg.indexOf("&") !== -1 ? decode(t, seg, this.i) : norm(seg));
+        this.i = lt;
+      }
+      const c1 = t.charCodeAt(lt + 1);
+      if (c1 === 33) {
+        if (t.startsWith("<!--", lt)) {
+          const end = t.indexOf("-->", lt + 4);
+          if (end === -1) fail(t, lt, "a comment is not closed");
+          this.i = end + 3;
+        } else if (t.startsWith("<![CDATA[", lt)) {
+          if (this.stack.length === 0) fail(t, lt, "CDATA outside the root element");
+          const end = t.indexOf("]]>", lt + 9);
+          if (end === -1) fail(t, lt, "a CDATA section is not closed");
+          this.addText(norm(t.slice(lt + 9, end)));
+          this.i = end + 3;
+        } else fail(t, lt, "a DTD or other <! declaration is not allowed");
+      } else if (c1 === 63) {
+        const end = t.indexOf("?>", lt + 2);
+        if (end === -1) fail(t, lt, "a processing instruction is not closed");
+        this.i = end + 2;
+      } else if (c1 === 47) {
+        this.i = lt + 2;
+        const nm = this.name();
+        this.skipSpace();
+        if (t.charCodeAt(this.i) !== 62) fail(t, this.i, "'>' was expected");
+        this.i++;
+        const open = this.stack.pop();
+        if (!open) fail(t, lt, "an end tag has no start tag");
+        if (open.name !== nm) fail(t, lt, `the end tag </${nm}> does not match <${open.name}>`);
+      } else {
+        if (this.stack.length === 0 && this.root !== null) fail(t, lt, "more than one root element");
+        if (this.stack.length >= MAX_XML_DEPTH) fail(t, lt, `elements are nested deeper than ${MAX_XML_DEPTH}`);
+        const col = this.track(lt);
+        const line = this.tline;
+        this.i = lt + 1;
+        const el = { name: this.name(), attrs: {}, attrOrder: [], children: [], text: "", line, col };
+        let selfClosed = false;
+        for (; ; ) {
+          const before = this.i;
+          this.skipSpace();
+          const c = t.charCodeAt(this.i);
+          if (c === 62) {
+            this.i++;
+            break;
+          }
+          if (c === 47) {
+            if (t.charCodeAt(this.i + 1) !== 62) fail(t, this.i, "'>' was expected after '/'");
+            this.i += 2;
+            selfClosed = true;
+            break;
+          }
+          if (this.i === before) fail(t, this.i, "a space was expected between attributes");
+          if (this.i >= n) fail(t, n, "a start tag is not closed");
+          const apos = this.i;
+          const aname = this.name();
+          if (aname === "__proto__") fail(t, apos, "the attribute name __proto__ is reserved");
+          if (Object.prototype.hasOwnProperty.call(el.attrs, aname)) fail(t, apos, `the attribute ${aname} is repeated`);
+          this.skipSpace();
+          if (t.charCodeAt(this.i) !== 61) fail(t, this.i, `'=' was expected after the attribute ${aname}`);
+          this.i++;
+          this.skipSpace();
+          const q = t.charCodeAt(this.i);
+          if (q !== 34 && q !== 39) fail(t, this.i, `the value of ${aname} must be in quotes`);
+          const end = t.indexOf(q === 34 ? '"' : "'", this.i + 1);
+          if (end === -1) fail(t, this.i, `the value of ${aname} is not closed`);
+          const rawv = t.slice(this.i + 1, end);
+          const bad = rawv.indexOf("<");
+          if (bad !== -1) fail(t, this.i + 1 + bad, "'<' is not allowed in an attribute value");
+          el.attrs[aname] = rawv.indexOf("&") === -1 ? norm(rawv) : decode(t, rawv, this.i + 1);
+          el.attrOrder.push(aname);
+          this.i = end + 1;
+        }
+        if (this.stack.length) this.stack[this.stack.length - 1].children.push(el);
+        else this.root = el;
+        if (!selfClosed) this.stack.push(el);
+      }
+    }
+    if (this.i >= n && this.stack.length) fail(t, n, `the element <${this.stack[this.stack.length - 1].name}> is not closed`);
+    if (this.i >= n && this.root === null) fail(t, n, "there is no root element");
+    return true;
+  }
+};
+function parseScript(text) {
+  const s = new XmlScanner(text);
+  s.run(0);
+  return s.result();
+}
+function parse(text) {
+  if (abi.xml) {
+    let r;
+    try {
+      r = abi.xml.parse(text);
+    } catch (e) {
+      throw new XmlError(String(e && e.message ? e.message : e), e && e.line || 1, e && e.col || 1);
+    }
+    if (r && typeof r.name === "string" && r.attrs && Array.isArray(r.children)) return r;
+    throw new XmlError("the host's XML parser returned an unknown shape", 1, 1);
+  }
+  return parseScript(text);
+}
+var xml = { parse, parseScript, XmlError, MAX_XML_CHARS, MAX_XML_DEPTH };
+
+// src/layoutxml.ts
+function local(name) {
+  const c = name.indexOf(":");
+  if (c === -1 || c === 0 || c === name.length - 1 || name.indexOf(":", c + 1) !== -1) return name;
+  return name.slice(c + 1);
+}
+function view(d) {
+  const el = { name: local(d.name), attrs: [], children: [] };
+  for (const k of d.attrOrder) el.attrs.push([local(k), d.attrs[k]]);
+  for (const c of d.children) if (c.name !== void 0) el.children.push(view(c));
+  return el;
+}
+function fnv1a(text) {
+  let h = 2166136261;
+  const mix = (b) => {
+    h = (h ^ b) >>> 0;
+    h = (h * 16777619 & 4294967295) >>> 0 === 0 ? 0 : h + (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24) >>> 0;
+  };
+  for (let i = 0; i < text.length; i++) {
+    let c = text.charCodeAt(i);
+    if (c >= 55296 && c <= 56319 && i + 1 < text.length) {
+      const d = text.charCodeAt(i + 1);
+      if (d >= 56320 && d <= 57343) {
+        c = 65536 + (c - 55296 << 10) + (d - 56320);
+        i++;
+      }
+    }
+    if (c < 128) mix(c);
+    else if (c < 2048) {
+      mix(192 | c >> 6);
+      mix(128 | c & 63);
+    } else if (c < 65536) {
+      mix(224 | c >> 12);
+      mix(128 | c >> 6 & 63);
+      mix(128 | c & 63);
+    } else {
+      mix(240 | c >> 18);
+      mix(128 | c >> 12 & 63);
+      mix(128 | c >> 6 & 63);
+      mix(128 | c & 63);
+    }
+  }
+  return ("00000000" + h.toString(16)).slice(-8);
+}
+var isIdStart = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c === 36;
+var isIdChar = (c) => isIdStart(c) || c >= 48 && c <= 57;
+var isWord = (c) => c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 95 || c >= 48 && c <= 57;
+function trim(s) {
+  return s.trim();
+}
+var FILTER_DEC = /^%\.[0-6]f$/;
+var FILTER_SI = /^si:[A-Za-z/]{1,8}$/;
+function validFilter(f) {
+  return f === "upper" || f === "lower" || f === "%d" || FILTER_DEC.test(f) || FILTER_SI.test(f) || f.startsWith("default:");
+}
+function parseTemplate(s) {
+  const segs = [];
+  while (s.length > 0) {
+    const i = s.indexOf("{@");
+    if (i < 0) {
+      segs.push({ lit: s });
+      break;
+    }
+    const j = s.slice(i).indexOf("}");
+    if (j < 0) {
+      segs.push({ lit: s });
+      break;
+    }
+    if (i > 0) segs.push({ lit: s.slice(0, i) });
+    const body = s.slice(i + 2, i + j);
+    s = s.slice(i + j + 1);
+    const parts = body.split("|");
+    const colon = parts[0].indexOf(":");
+    const pkg = colon < 0 ? "" : parts[0].slice(0, colon);
+    if (colon < 0 || pkg === "") {
+      segs.push({ lit: "{@" + body + "}" });
+      continue;
+    }
+    const filters = [];
+    for (const f of parts.slice(1)) {
+      if (!validFilter(f)) return null;
+      filters.push(f);
+    }
+    segs.push({ pkg, path: parts[0].slice(colon + 1), filters });
+  }
+  return segs;
+}
+var bindOf = (g) => {
+  const v = { bind: { pkg: g.pkg, path: g.path } };
+  if (g.filters.length) v.filters = g.filters;
+  return v;
+};
+function parseValue(s) {
+  const t = trim(s);
+  const n = t.length;
+  if (n >= 4 && t.charCodeAt(0) === 123 && t.charCodeAt(n - 1) === 125) {
+    const inner = t.slice(1, n - 1);
+    if (inner.charCodeAt(0) === 64) {
+      const colon = inner.indexOf(":");
+      if (colon > 1 && inner.indexOf("}") === -1 && inner.indexOf("|") === -1) return { bind: { pkg: inner.slice(1, colon), path: inner.slice(colon + 1) } };
+    } else if (inner.startsWith("fn:")) {
+      const id = inner.slice(3);
+      let ok = id.length > 0 && isIdStart(id.charCodeAt(0));
+      for (let k = 1; ok && k < id.length; k++) if (!isIdChar(id.charCodeAt(k))) ok = false;
+      if (ok) return { fn: id };
+    }
+  }
+  if (t.indexOf("{@") >= 0) {
+    const segs = parseTemplate(t);
+    if (segs) {
+      if (segs.length === 1 && "pkg" in segs[0]) return bindOf(segs[0]);
+      return { tpl: segs.map((g) => "pkg" in g ? bindOf(g) : g.lit) };
+    }
+  }
+  if (n >= 4 && t.charCodeAt(0) === 123 && t.charCodeAt(n - 1) === 125) {
+    const inner = t.slice(1, n - 1);
+    if (inner.startsWith("$event.")) {
+      const path = inner.slice(7);
+      let ok = path.length > 0;
+      for (let k = 0; ok && k < path.length; k++) {
+        const c = path.charCodeAt(k);
+        if (!isWord(c) && c !== 46) ok = false;
+      }
+      if (ok) return { event: path };
+    }
+  }
+  if (n > 1 && t.charCodeAt(0) === 64) {
+    if (t.startsWith("@color.")) return { token: t.slice(1) };
+    let plain = true;
+    for (let k = 0; k < n; k++) {
+      const c = t.charCodeAt(k);
+      if (c === 32 || c === 123 || c === 125 || c === 58) {
+        plain = false;
+        break;
+      }
+    }
+    if (plain) return { token: t.slice(1) };
+  }
+  return s;
+}
+function parseDefValue(s) {
+  const t = trim(s);
+  const n = t.length;
+  if (n > 8 && t.charCodeAt(0) === 123 && t.charCodeAt(n - 1) === 125) {
+    const inner = t.slice(1, n - 1);
+    if (inner.startsWith("@prop:") && inner.length > 6 && inner.indexOf("}") === -1) return { prop: inner.slice(6) };
+    if (inner.startsWith("@row:") && inner.length > 5 && inner.indexOf("}") === -1) return { row: inner.slice(5) };
+  }
+  return parseValue(s);
+}
+function isValueObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+function walkArgs(v) {
+  if (typeof v === "string") {
+    const p = parseValue(v);
+    return typeof p === "string" ? v : p;
+  }
+  if (Array.isArray(v)) return v.map(walkArgs);
+  if (isValueObject(v)) {
+    const out = {};
+    for (const k of Object.keys(v)) out[k] = walkArgs(v[k]);
+    return out;
+  }
+  return v;
+}
+function compileArgs(raw8) {
+  const t = trim(raw8);
+  if (t === "") return void 0;
+  const whole = parseValue(t);
+  if (typeof whole !== "string" && (whole.fn !== void 0 || whole.bind && !whole.filters)) return whole;
+  let j;
+  try {
+    j = JSON.parse(t);
+  } catch {
+    return { error: "args are not valid JSON", raw: t };
+  }
+  return walkArgs(j);
+}
+function attr(e, name) {
+  for (const a of e.attrs) if (a[0] === name) return a[1];
+  return "";
+}
+function intAttr(e, name) {
+  const v = attr(e, name);
+  if (v === "") return 0;
+  let i = 0;
+  if (v.charCodeAt(0) === 43 || v.charCodeAt(0) === 45) i = 1;
+  if (i >= v.length) return 0;
+  for (let k = i; k < v.length; k++) {
+    const c = v.charCodeAt(k);
+    if (c < 48 || c > 57) return 0;
+  }
+  const n = Number(v);
+  return Number.isSafeInteger(n) ? n : 0;
+}
+function fields(s) {
+  const out = [];
+  let cur = "";
+  for (const ch of s) {
+    const c = ch.codePointAt(0);
+    const sp = c >= 9 && c <= 13 || c === 32 || c === 133 || c === 160 || c === 5760 || c >= 8192 && c <= 8202 || c === 8232 || c === 8233 || c === 8239 || c === 8287 || c === 12288;
+    if (sp) {
+      if (cur !== "") out.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  if (cur !== "") out.push(cur);
+  return out;
+}
+function val(s) {
+  return s === "" ? void 0 : parseValue(s);
+}
+function action(e) {
+  const a = { event: attr(e, "event") };
+  const cmd = attr(e, "cmd");
+  if (cmd !== "") a.cmd = cmd;
+  const args = compileArgs(attr(e, "args"));
+  if (args !== void 0) a.args = args;
+  const set = attr(e, "set");
+  if (set !== "") a.set = set;
+  const to = attr(e, "to");
+  if (to !== "") a.to = parseValue(to);
+  const show = attr(e, "show");
+  if (show !== "") a.show = parseValue(show);
+  const emit = attr(e, "emit");
+  if (emit !== "") a.emit = emit;
+  return a;
+}
+var SKIP = /* @__PURE__ */ new Set(["on", "transition", "state", "animate", "tokens", "token", "panels", "panel", "svg-part", "art", "column"]);
+function node(e, depth, key) {
+  if (SKIP.has(e.name)) return null;
+  const c = { w: e.name };
+  const id = attr(e, "id");
+  if (id !== "") c.id = id;
+  const anchor = attr(e, "anchor");
+  if (anchor !== "") c.anchor = anchor;
+  const raw8 = {};
+  let nraw = 0;
+  for (const a of e.attrs) {
+    if (a[0] === "id" || a[0] === "anchor") continue;
+    if (!(a[0] in raw8)) nraw++;
+    raw8[a[0]] = a[1];
+  }
+  if (nraw > 0) {
+    const props = {};
+    for (const k of Object.keys(raw8)) props[k] = parseValue(raw8[k]);
+    c.props = props;
+  }
+  const cols = [];
+  const on = [];
+  const kids = [];
+  for (const ch of e.children) {
+    if (ch.name === "column") cols.push({ key: attr(ch, "key"), title: attr(ch, "title") });
+    else if (ch.name === "on") on.push(action(ch));
+    else {
+      const k = node(ch, depth + 1, key);
+      if (k) kids.push(k);
+    }
+  }
+  if (cols.length) c.columns = cols;
+  if (on.length) c.on = on;
+  if (kids.length) c.children = kids;
+  return c;
+}
+function hit(e, forDefs) {
+  const h = { ref: attr(e, "ref") };
+  const value = attr(e, "value");
+  if (value !== "") h.value = value;
+  const key = attr(e, "key");
+  if (key !== "") h.key = key;
+  if (!forDefs) {
+    const hover = val(attr(e, "hover-fill"));
+    if (hover !== void 0) h.hoverFill = hover;
+    const down = attr(e, "down-scale");
+    if (down !== "") h.downScale = down;
+  }
+  const name = attr(e, "accessible-name");
+  if (name !== "") h.name = name;
+  const on = [];
+  for (const ch of e.children) if (ch.name === "on") on.push(action(ch));
+  if (on.length) h.on = on;
+  return h;
+}
+function compileLayoutXML(root, source = "", fnv = "") {
+  if (root.name !== "layout") throw new CairnError("BAD_LAYOUT", `${source || "layout"}: root is not <layout>`);
+  const out = { format: 1, kind: "layout", id: attr(root, "id"), version: attr(root, "version"), source };
+  if (fnv !== "") out.sourceFnv = fnv;
+  let art2 = "";
+  let tokens = null;
+  let palettes = null;
+  const parts = [];
+  const hits = [];
+  const animates = [];
+  const screens2 = [];
+  const anim2 = (a) => {
+    const an = { ref: attr(a, "ref"), effect: attr(a, "effect") };
+    const when = val(attr(a, "when"));
+    if (when !== void 0) an.when = when;
+    const whenIn = fields(attr(a, "when-in"));
+    if (whenIn.length) an.whenIn = whenIn;
+    const period = intAttr(a, "period");
+    if (period !== 0) an.period = period;
+    animates.push(an);
+  };
+  for (const c of root.children) {
+    if (c.name === "art") art2 = attr(c, "src");
+    else if (c.name === "palettes") {
+      const sets = {};
+      const edge = /* @__PURE__ */ new Set();
+      for (const ps of c.children) {
+        if (ps.name !== "palette") continue;
+        const set = {};
+        for (const t of ps.children) {
+          if (t.name !== "token") continue;
+          set[attr(t, "name")] = attr(t, "value");
+          if (attr(t, "edge") === "true") edge.add(attr(t, "name"));
+        }
+        sets[attr(ps, "for")] = set;
+      }
+      const by = parseValue(attr(c, "by"));
+      palettes = { by: typeof by !== "string" && by.bind ? by.bind : null, default: attr(c, "default"), sets };
+      if (edge.size) palettes.edge = [...edge].sort();
+    } else if (c.name === "tokens") {
+      if (!tokens) tokens = {};
+      for (const t of c.children) if (t.name === "token") tokens[attr(t, "name")] = attr(t, "value");
+    } else if (c.name === "animate") anim2(c);
+    else if (c.name === "screen") {
+      const s = { id: attr(c, "id") };
+      const title = attr(c, "title");
+      if (title !== "") s.title = title;
+      const textport = attr(c, "textport");
+      if (textport === "none") s.textport = "none";
+      const rootNodes = [];
+      for (let j = 0; j < c.children.length; j++) {
+        const n = c.children[j];
+        if (n.name === "hit") hits.push(hit(n, false));
+        else if (n.name === "svg-part") {
+          const p = { ref: attr(n, "ref") };
+          const fill = val(attr(n, "fill"));
+          if (fill !== void 0) p.fill = fill;
+          const stroke = val(attr(n, "stroke"));
+          if (stroke !== void 0) p.stroke = stroke;
+          parts.push(p);
+        } else if (n.name === "animate") anim2(n);
+        else {
+          const k = node(n, 0, "");
+          if (k) rootNodes.push(k);
+        }
+      }
+      s.root = rootNodes;
+      screens2.push(s);
+    }
+  }
+  if (art2 !== "") out.art = art2;
+  if (tokens && Object.keys(tokens).length) out.tokens = tokens;
+  if (palettes) out.palettes = palettes;
+  if (parts.length) out.parts = parts;
+  if (hits.length) out.hits = hits;
+  if (animates.length) out.animate = animates;
+  out.screens = screens2;
+  return out;
+}
+function parseXML(text, opts = {}) {
+  return fromDOM(parse(text), opts.source || "", fnv1a(text));
+}
+function fromDOM(dom, source = "", fnv = "") {
+  return compileLayoutXML(view(dom), source, fnv);
+}
+function parseXMLChunked(text, budgetMs = 10, opts = {}) {
+  const reader = new XmlScanner(text);
+  let compiled = null;
+  const handle = {
+    get done() {
+      return compiled !== null;
+    },
+    step(ms) {
+      if (compiled) return true;
+      if (reader.run(ms || budgetMs)) compiled = fromDOM(reader.result(), opts.source || "", fnv1a(text));
+      return compiled !== null;
+    },
+    result() {
+      if (!compiled) throw new CairnError("BAD_LAYOUT", "the parse has not finished");
+      return compiled;
+    }
+  };
+  return handle;
+}
+function defPart(e) {
+  const attrs = {};
+  let ref = "";
+  for (const a of e.attrs) {
+    if (a[0] === "ref") ref = a[1];
+    else attrs[a[0]] = parseDefValue(a[1]);
+  }
+  const p = { attrs };
+  if (ref !== "") p.ref = ref;
+  return p;
+}
+function parseWidgetDefsXML(text, opts = {}) {
+  const root = view(parse(text));
+  if (root.name !== "widget-defs") throw new CairnError("BAD_LAYOUT", "root is not <widget-defs>");
+  const byId = /* @__PURE__ */ new Map();
+  for (const d of root.children) {
+    if (d.name !== "widget-def") continue;
+    const def = { id: attr(d, "id") };
+    const fb = attr(d, "fallback");
+    if (fb !== "") def.fallback = fb;
+    let artSrc = "";
+    for (const c of d.children) if (c.name === "art") {
+      artSrc = attr(c, "src");
+      break;
+    }
+    def.art = artSrc;
+    const props = [];
+    const parts = [];
+    const hits = [];
+    const repeats = [];
+    for (const c of d.children) {
+      if (c.name === "prop") {
+        const p = { name: attr(c, "name") };
+        const dv = attr(c, "default");
+        if (dv !== "") p.default = dv;
+        props.push(p);
+      } else if (c.name === "part") parts.push(defPart(c));
+      else if (c.name === "hit") hits.push(hit(c, true));
+      else if (c.name === "repeat") {
+        const r = { ref: attr(c, "ref"), rows: parseDefValue(attr(c, "rows")) };
+        const rp = [];
+        const on = [];
+        for (const rc of c.children) {
+          if (rc.name === "part") rp.push(defPart(rc));
+          else if (rc.name === "on") on.push(action(rc));
+        }
+        if (rp.length) r.parts = rp;
+        if (on.length) r.on = on;
+        repeats.push(r);
+      }
+    }
+    if (props.length) def.props = props;
+    if (parts.length) def.parts = parts;
+    if (repeats.length) def.repeats = repeats;
+    if (hits.length) def.hits = hits;
+    byId.set(def.id, def);
+  }
+  const ids = [...byId.keys()].sort();
+  return { format: 1, kind: "widget-defs", source: opts.source || "", defs: ids.map((id) => byId.get(id)) };
+}
+
+// src/template.ts
+var BASE_FUNCTIONS = ["min", "max", "round", "floor", "ceil", "abs", "pct", "str", "upper", "lower", "len"];
+var isTemplate = (v) => v !== null && typeof v === "object" && (Array.isArray(v.tpl) || v.bind !== void 0 && Array.isArray(v.filters) && v.filters.length > 0);
+var sortedJSON = (v) => {
+  if (Array.isArray(v)) return "[" + v.map(sortedJSON).join(",") + "]";
+  if (v && typeof v === "object") return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + sortedJSON(v[k])).join(",") + "}";
+  return JSON.stringify(v);
+};
+function valueText(v) {
+  if (v === void 0 || v === null) return "";
+  if (typeof v === "string") return v;
+  if (typeof v === "number") {
+    if (Number.isInteger(v) && Math.abs(v) < 1e21) return String(v);
+    const s = String(v);
+    if (/e/.test(s)) return Math.abs(v) < 1 ? v.toFixed(20).replace(/0+$/, "") : BigInt(Math.round(v)).toString();
+    return s;
+  }
+  if (typeof v === "boolean") return v ? "true" : "false";
+  if (Array.isArray(v)) return v.map(valueText).join(", ");
+  if (typeof v === "object") return sortedJSON(v);
+  return String(v);
+}
+var FLOAT = /^[+-]?(\d+\.?\d*([eE][+-]?\d+)?|\.\d+([eE][+-]?\d+)?)$/;
+function parseFloat64(s) {
+  if (!FLOAT.test(s)) return null;
+  const x = Number(s);
+  return Number.isFinite(x) ? x : null;
+}
+function fixed(x, n) {
+  const a = Math.abs(x);
+  const t = a * Math.pow(2, n + 1);
+  if (Number.isInteger(t) && t % 2 === 1 && t < 9007199254740992) {
+    let q = (BigInt(t) * 5n ** BigInt(n) - 1n) / 2n;
+    if (q % 2n === 1n) q += 1n;
+    let s = q.toString();
+    if (n > 0) {
+      s = s.padStart(n + 1, "0");
+      s = s.slice(0, s.length - n) + "." + s.slice(s.length - n);
+    }
+    return (x < 0 ? "-" : "") + s;
+  }
+  return x.toFixed(n);
+}
+function siFormat(x, unit2) {
+  const prefixes = ["", "k", "M", "G", "T", "P"];
+  let i = 0;
+  const neg = x < 0;
+  x = Math.abs(x);
+  while (x >= 1e3 && i < prefixes.length - 1) {
+    x /= 1e3;
+    i++;
+  }
+  let s = fixed(x, 1);
+  if (s.endsWith(".0")) s = s.slice(0, -2);
+  if (neg) s = "-" + s;
+  return s + " " + prefixes[i] + unit2;
+}
+function applyFilter(f, v, present) {
+  if (f === "upper") return v.toUpperCase();
+  if (f === "lower") return v.toLowerCase();
+  if (f === "%d") {
+    const x = parseFloat64(v);
+    return x === null ? v : String(Math.sign(x) * Math.round(Math.abs(x)) || 0);
+  }
+  if (f.startsWith("%.")) {
+    const x = parseFloat64(v);
+    return x === null ? v : fixed(x, Number(f.slice(2, -1)));
+  }
+  if (f.startsWith("si:")) {
+    const x = parseFloat64(v);
+    return x === null ? v : siFormat(x, f.slice(3));
+  }
+  if (f.startsWith("default:")) return !present || v === "" ? f.slice(8) : v;
+  return v;
+}
+function render(v, read) {
+  const one = (b) => {
+    const raw8 = read(b.bind.pkg, b.bind.path);
+    const present = raw8 !== void 0;
+    let s = present ? valueText(raw8) : "";
+    for (const f of b.filters || []) s = applyFilter(f, s, present);
+    return s;
+  };
+  if (v.tpl) return v.tpl.map((p) => typeof p === "string" ? p : one(p)).join("");
+  return one(v);
+}
+var quote = (s) => "'" + s.replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
+function nativeExpr(v, funcs, source) {
+  const has = (f) => funcs.indexOf(f) >= 0;
+  const vars = {};
+  const names = /* @__PURE__ */ new Map();
+  const nameOf = (pkg, path) => {
+    const src = source(pkg, path);
+    let n = names.get(src);
+    if (!n) {
+      n = "v" + (names.size + 1);
+      names.set(src, n);
+      vars[n] = src;
+    }
+    return n;
+  };
+  const operand = (b) => {
+    let e = nameOf(b.bind.pkg, b.bind.path);
+    for (const f of b.filters || []) {
+      if (f === "upper" || f === "lower") {
+        if (!has(f)) return null;
+        e = `${f}(${e})`;
+      } else if (f === "%d") {
+        if (has("fmt")) e = `fmt(${e}, 0)`;
+        else if (has("str") && has("round")) e = `str(round(${e}))`;
+        else return null;
+      } else if (f.startsWith("%.")) {
+        if (!has("fmt")) return null;
+        e = `fmt(${e}, ${Number(f.slice(2, -1))})`;
+      } else if (f.startsWith("si:")) {
+        if (!has("si")) return null;
+        e = `si(${e}, ${quote(f.slice(3))})`;
+      } else if (f.startsWith("default:")) {
+        e = `(${e} == null || ${e} == '' ? ${quote(f.slice(8))} : ${e})`;
+      } else return null;
+    }
+    return e;
+  };
+  if (!v.tpl) {
+    const e = operand(v);
+    return e === null ? null : { expr: e, vars };
+  }
+  const terms = [];
+  let lit = "";
+  const flush2 = () => {
+    if (lit !== "") terms.push(quote(lit));
+    lit = "";
+  };
+  for (const p of v.tpl) {
+    if (typeof p === "string") {
+      lit += p;
+      continue;
+    }
+    flush2();
+    const e = operand(p);
+    if (e === null) return null;
+    terms.push(e);
+  }
+  flush2();
+  if (terms.length === 0) return { expr: "''", vars };
+  if (terms[0][0] !== "'") terms.unshift("''");
+  return { expr: terms.join(" + "), vars };
+}
+
+// src/layout.ts
+var isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+var isBound = (v) => isObj(v);
+var clone = (v) => v === void 0 ? v : JSON.parse(JSON.stringify(v));
+function lookup(doc, path) {
+  if (path === "" || path === void 0) return doc;
+  let cur = doc;
+  for (const part of String(path).split(".")) {
+    if (cur === null || cur === void 0) return void 0;
+    if (Array.isArray(cur)) {
+      const i = Number(part);
+      if (!Number.isInteger(i)) return void 0;
+      cur = cur[i];
+    } else if (isObj(cur)) cur = cur[part];
+    else return void 0;
+  }
+  return cur;
+}
+function assign(doc, path, v) {
+  const parts = String(path).split(".");
+  let cur = doc;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!isObj(cur[parts[i]])) cur[parts[i]] = {};
+    cur = cur[parts[i]];
+  }
+  cur[parts[parts.length - 1]] = v;
+}
+var truthy = (v) => v === true || typeof v === "number" && v !== 0 || typeof v === "string" && v !== "" && v !== "false" && v !== "0";
+function rowList(v) {
+  if (Array.isArray(v)) {
+    return v.map((r, i) => ({ key: isObj(r) && typeof r.name === "string" && r.name !== "" ? r.name : String(i), value: r }));
+  }
+  if (isObj(v)) {
+    const keys = Object.keys(v).sort((a, b) => {
+      const x = Number(a);
+      const y = Number(b);
+      if (!Number.isNaN(x) && !Number.isNaN(y)) return x - y;
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    return keys.map((k) => ({ key: k, value: v[k] }));
+  }
+  return [];
+}
+var localDocs = {};
+var live = /* @__PURE__ */ new Set();
+var refreshQueued = false;
+function scheduleRefreshAll() {
+  if (refreshQueued) return;
+  refreshQueued = true;
+  queueMicrotask(() => {
+    refreshQueued = false;
+    for (const l of [...live]) l.refresh();
+  });
+}
+function publish(pkg, doc) {
+  const copy = clone(doc);
+  localDocs[pkg] = copy;
+  data.set(pkg, copy);
+  for (const l of live) l._local.add(pkg);
+  scheduleRefreshAll();
+}
+var ui = {
+  /**
+   * Sets a value of the `UI` package and republishes it.
+   * @param path A dotted path, such as `cid` or `tab.command`.
+   * @param value The value.
+   */
+  set(path, value) {
+    const doc = isObj(localDocs.UI) ? localDocs.UI : {};
+    assign(doc, path, value);
+    publish("UI", doc);
+  },
+  /**
+   * Reads a value of the `UI` package.
+   * @param path A dotted path.
+   * @returns The value, or undefined.
+   */
+  get(path) {
+    return lookup(localDocs.UI, path);
+  },
+  /** Clears the UI state. */
+  reset() {
+    publish("UI", {});
+  }
+};
+var Palette = class {
+  /**
+   * @param spec The compiled `palettes` entry.
+   * @param tokens The layout's static tokens.
+   */
+  constructor(spec, tokens = {}) {
+    __publicField(this, "spec", spec);
+    __publicField(this, "tokens", tokens);
+    __publicField(this, "_key");
+    __publicField(this, "_regs", []);
+    /** The player's `alert_recolour`: `full` applies the whole palette, `edge` only the edge tokens, `off` none. */
+    __publicField(this, "recolour", "full");
+    this._key = spec.default;
+  }
+  /** The name of the palette in force. */
+  get key() {
+    return this._key;
+  }
+  /** The palettes' names. */
+  keys() {
+    return Object.keys(this.spec.sets);
+  }
+  /**
+   * Chooses a palette by name; an unknown name chooses the default.
+   * @param key The palette name, such as `red`.
+   * @returns True if the colours changed.
+   */
+  use(key) {
+    const next = this.spec.sets[key] ? key : this.spec.default;
+    if (next === this._key) return false;
+    this._key = next;
+    return true;
+  }
+  /** Every token with its colour now. */
+  resolved() {
+    const out = { ...this.tokens, ...this.spec.sets[this.spec.default] || {} };
+    const set = this.spec.sets[this._key] || {};
+    if (this.recolour === "full") Object.assign(out, set);
+    else if (this.recolour === "edge") {
+      for (const t of this.spec.edge || []) if (t in set) out[t] = set[t];
+    }
+    return out;
+  }
+  /**
+   * The colour of one token now.
+   * @param name A token name, such as `color.accent`.
+   * @returns The colour, or undefined.
+   */
+  token(name) {
+    return this.resolved()[name];
+  }
+  /**
+   * Registers something that follows a token: `apply` is called now and whenever the colour changes.
+   * @param token The token name.
+   * @param apply Called with the colour.
+   */
+  follow(token, apply) {
+    this._regs.push({ token, apply });
+    const v = this.token(token);
+    if (v !== void 0) apply(v);
+  }
+  /** Re-applies every registration; called after the palette or the mode changes. @internal */
+  _apply() {
+    const r = this.resolved();
+    for (const reg of this._regs) if (r[reg.token] !== void 0) reg.apply(r[reg.token]);
+  }
+};
+function palette(spec, tokens = {}) {
+  return new Palette(spec, tokens);
+}
+var PART_ATTRS = ["fill", "stroke", "opacity", "text", "x", "y", "rotate", "scale", "visible", "width", "height"];
+var ArtElement = class extends Container {
+  /**
+   * @param props `src` (the drawing's path in the package), `alt`, and layout hints.
+   */
+  constructor(props = {}) {
+    const native = abi.art.available;
+    const { src, ...rest } = props;
+    super("art", native ? "art" : "stack", native && src !== void 0 ? { ...rest, src } : rest);
+    /** True when the host draws the art itself. */
+    __publicField(this, "native");
+    __publicField(this, "_parts", {});
+    __publicField(this, "_hits", /* @__PURE__ */ new Map());
+    __publicField(this, "_deferred", []);
+    __publicField(this, "_pendingParts", /* @__PURE__ */ new Set());
+    this.native = native;
+    if (!native) this._layout.dir = "col";
+    this.on("hit", (e) => {
+      const v = e.value || {};
+      const h = this._hits.get(v.ref);
+      if (h) h.handler(e);
+    });
+  }
+  /** Runs a host art call once the element is mounted, in the microtask after the patches that mount it. */
+  _art(fn) {
+    if (!this.native) return;
+    if (this._tree) queueMicrotask(fn);
+    else this._deferred.push(fn);
+  }
+  _mount(tree) {
+    super._mount(tree);
+    const refs = [...this._pendingParts];
+    this._pendingParts.clear();
+    const todo = this._deferred.splice(0);
+    if (refs.length || todo.length) {
+      queueMicrotask(() => {
+        for (const ref of refs) abi.art.part(this.id, ref, clone(this._parts[ref]));
+        todo.forEach((f) => f());
+      });
+    }
+  }
+  /**
+   * Sets attributes of the named group `ref`: `fill`, `stroke`, `opacity`, `text`, `x`, `y`, `rotate`, `scale`,
+   * `visible`, `width`, `height`. The call is remembered, so a part set before the element is mounted is applied
+   * at mount.
+   *
+   * @param ref The group's id in the drawing.
+   * @param attrs The attributes to set.
+   * @returns This element.
+   * @degrades Kept and reported once; nothing is drawn.
+   */
+  part(ref, attrs) {
+    const merged = { ...this._parts[ref] || {}, ...attrs };
+    this._parts[ref] = merged;
+    if (!this.native) reportDegraded("feature", "art", "not_implemented");
+    else if (this._tree) queueMicrotask(() => abi.art.part(this.id, ref, clone(attrs)));
+    else this._pendingParts.add(ref);
+    return this;
+  }
+  /** The attributes set on a group so far (what `part` remembered). */
+  parts(ref) {
+    return ref === void 0 ? clone(this._parts) : clone(this._parts[ref]);
+  }
+  /**
+   * Repeats the group `ref` once per row (the group is the template; it is not drawn itself). Each row
+   * carries its key, its value, the attributes of its clone (`self`), attributes of groups inside the clone
+   * (`parts`), and whether a click on it raises a `hit` event.
+   *
+   * @param ref The template group's id.
+   * @param rows `[{key, value, self, parts: [{ref, attrs}], clickable}]`.
+   * @returns This element.
+   * @degrades Reported once; nothing is drawn.
+   */
+  repeat(ref, rows2) {
+    if (!this.native) reportDegraded("feature", "art", "not_implemented");
+    else this._art(() => abi.art.repeat(this.id, ref, clone(rows2)));
+    return this;
+  }
+  /**
+   * Makes the group `ref` a clickable region with hover feedback and keyboard operation. The handler gets
+   * the `hit` event: `value` is `{ref, key, value, x, y}` with the click's position in the drawing's units.
+   * A second call for the same `ref` replaces the first.
+   *
+   * @param ref The group's id.
+   * @param opts `hoverFill`, `downScale`, `name` (the accessible name), `key` (the keyboard letter), `value`
+   *   (the key the hit raises).
+   * @param handler Called on a hit.
+   * @returns A function that removes the region.
+   * @degrades The handler is kept, `fire` can run it, and `hit` is reported once as not implemented.
+   */
+  hit(ref, opts = {}, handler = () => void 0) {
+    this._hits.set(ref, { opts, handler });
+    if (!this.native) reportDegraded("feature", "hit", "not_implemented");
+    else this._art(() => abi.art.hit(this.id, ref, { ...opts }, dispatcher()));
+    return () => {
+      this._hits.delete(ref);
+    };
+  }
+  /**
+   * Runs a hit region's handler as if it was clicked: the way a script (or a keyboard fallback on a host
+   * without art) operates a region.
+   *
+   * @param ref The group's id.
+   * @param extra Extra fields of the event value, such as `x` and `y`.
+   */
+  fire(ref, extra = {}) {
+    const h = this._hits.get(ref);
+    if (!h) return;
+    const value = { ref, key: h.opts.value ?? ref, ...extra };
+    const evt = { type: "hit", target: this, value, stopPropagation() {
+    } };
+    h.handler(evt);
+  }
+  /**
+   * Plays a standard effect on the group `ref` (`pulse`, `blink`, ...). Named `groupEffect` because `effect`
+   * plays an effect on the element itself.
+   *
+   * @param ref The group's id.
+   * @param name One of the six standard effects.
+   * @param opts `period` in milliseconds.
+   * @returns A function that stops the effect.
+   * @degrades Reported once; nothing plays.
+   */
+  groupEffect(ref, name, opts = {}) {
+    if (!this.native) {
+      reportDegraded("feature", "art", "not_implemented");
+      return () => void 0;
+    }
+    let id = null;
+    let stopped = false;
+    this._art(() => {
+      if (!stopped) id = abi.art.effect(this.id, ref, name, { ...opts });
+    });
+    return () => {
+      stopped = true;
+      if (id !== null) abi.art.stop(id);
+    };
+  }
+};
+function art(props = {}) {
+  return new ArtElement(props);
+}
+function hit2(a, ref, opts = {}, handler = () => void 0) {
+  return a.hit(ref, opts, handler);
+}
+var Slot = class extends Container {
+  /**
+   * @param props `region` and layout hints.
+   */
+  constructor(props = {}) {
+    const { region, ...rest } = props;
+    super("slot", "stack", rest);
+    /** The region this slot shows (`main` unless the layout says otherwise). */
+    __publicField(this, "region");
+    __publicField(this, "_filled", null);
+    this.region = region ? String(region) : "main";
+    this._layout.dir = "col";
+  }
+  /** The layout drawn in the slot now, or null. */
+  get content() {
+    return this._filled;
+  }
+  /**
+   * Draws a layout inside the slot, replacing what was there.
+   * @param l The layout, or null to empty the slot.
+   * @returns This slot.
+   */
+  fill(l) {
+    this.clear();
+    this._filled = l;
+    if (l) this.add(l.root);
+    return this;
+  }
+};
+function slot(props = {}) {
+  return new Slot(props);
+}
+var defs = /* @__PURE__ */ new Map();
+function defineWidget(def) {
+  if (!def || typeof def.id !== "string" || def.id === "") throw new CairnError("BAD_WIDGET_DEF", "a widget definition needs an id");
+  defs.set(def.id, def);
+}
+function widgetDefs() {
+  return [...defs.keys()];
+}
+var NUMBER_PROPS = /* @__PURE__ */ new Set(["gap", "pad", "size", "weight", "min", "max", "step", "samples", "value", "cols", "range", "scale", "period"]);
+var BOOL_PROPS = /* @__PURE__ */ new Set(["selectable", "enabled", "readonly", "vertical", "follow", "wrap", "visible"]);
+var MAKERS = {
+  vbox: (p, k) => Stack({ ...p, dir: "col" }, ...k),
+  hbox: (p, k) => Stack({ ...p, dir: "row" }, ...k),
+  stack: (p, k) => Stack(p, ...k),
+  grid: (p, k) => Grid(p, ...k),
+  tabs: (p, k) => Tabs(p, ...k),
+  frame: (p, k) => Frame(p, ...k),
+  slot: (p) => slot(p),
+  label: (p) => Label(p),
+  button: (p) => Button(p),
+  bar: (p) => Bar(p),
+  gauge: (p) => Gauge(p),
+  graph: (p) => Graph(p),
+  table: (p) => Table(p),
+  list: (p) => List(p),
+  log: (p) => Log(p),
+  slider: (p) => Slider(p),
+  toggle: (p) => Toggle(p),
+  joystick: (p) => Joystick(p),
+  lights: (p) => Lights(p),
+  radar: (p) => Radar(p),
+  viewscreen: (p) => Viewscreen(p),
+  textport: (p) => Textport(p),
+  console: (p) => Console(p),
+  input: (p) => Input(p),
+  tree: (p) => Tree(p),
+  editor: (p) => Editor(p),
+  elbow: (p) => Elbow(p),
+  band: (p) => Band(p),
+  image: (p) => Image({ alt: p.id || "image", ...p }),
+  scene: (p) => Scene(p)
+};
+function coerce(prop, v) {
+  if (NUMBER_PROPS.has(prop) && /^-?\d+(\.\d+)?$/.test(v)) return Number(v);
+  if (BOOL_PROPS.has(prop) && (v === "true" || v === "false")) return v === "true";
+  return v;
+}
+function defaultSend(verb2, args) {
+  const g = globalThis.gnext;
+  if (g && typeof g.send === "function") g.send(verb2, args);
+  else abi.log("warn", `cairn.layout: no sender for command ${verb2}`);
+}
+var Layout = class _Layout {
+  /** @internal Use `layout.load`. */
+  constructor(spec, opts) {
+    /** The layout's id. */
+    __publicField(this, "id");
+    /** The root element; add it to a window or a slot with `mount`. */
+    __publicField(this, "root");
+    /** The packages the layout reads. */
+    __publicField(this, "reads");
+    /** Where the compiled layout came from: the host's parser, a compiled file, or script parsing of the XML. */
+    __publicField(this, "source", "compiled");
+    /** @internal */
+    __publicField(this, "_local", /* @__PURE__ */ new Set());
+    __publicField(this, "_spec");
+    __publicField(this, "_opts");
+    __publicField(this, "_byId", /* @__PURE__ */ new Map());
+    __publicField(this, "_fnNodes", /* @__PURE__ */ new Set());
+    __publicField(this, "_fnLast", /* @__PURE__ */ new Map());
+    __publicField(this, "_tplNodes", /* @__PURE__ */ new Map());
+    __publicField(this, "_palette", null);
+    __publicField(this, "_artEl", null);
+    __publicField(this, "_instances", []);
+    __publicField(this, "_anims", /* @__PURE__ */ new Map());
+    __publicField(this, "_slots", []);
+    __publicField(this, "_children", /* @__PURE__ */ new Map());
+    __publicField(this, "_shown", null);
+    __publicField(this, "_hitTokens", []);
+    __publicField(this, "_partTokens", []);
+    __publicField(this, "_partsLast", /* @__PURE__ */ new Map());
+    __publicField(this, "_mounted", false);
+    __publicField(this, "_dead", false);
+    __publicField(this, "_paletteApplied", false);
+    if (!spec || spec.kind !== "layout" || !Array.isArray(spec.screens) || spec.screens.length === 0) {
+      throw new CairnError("BAD_LAYOUT", "cairn.layout.load needs a compiled layout with at least one screen");
+    }
+    this._spec = spec;
+    this._opts = opts;
+    this.id = spec.id;
+    for (const p of spec.local || []) this._local.add(p);
+    this._local.add("UI");
+    this._local.add("Nav");
+    for (const p of Object.keys(localDocs)) this._local.add(p);
+    const reads = /* @__PURE__ */ new Set();
+    scan(spec, reads);
+    this.reads = [...reads];
+    if (spec.palettes) {
+      this._palette = new Palette(spec.palettes, spec.tokens || {});
+      if (opts.recolour) this._palette.recolour = opts.recolour;
+    }
+    const screen = spec.screens[0];
+    screen.root = screen.root || [];
+    const rootId = `${spec.id}`;
+    if (spec.art) {
+      const a = new ArtElement({ id: rootId, src: spec.art, alt: spec.id });
+      this._artEl = a;
+      this.root = a;
+      for (let i = 0; i < screen.root.length; i++) {
+        const el = this._build(screen.root[i], String(i), "col", true);
+        if (el) a.add(el);
+      }
+    } else {
+      const root = Stack({ id: rootId, dir: "col" });
+      this.root = root;
+      for (let i = 0; i < screen.root.length; i++) {
+        const el = this._build(screen.root[i], String(i), "col", false);
+        if (el) root.add(el);
+      }
+    }
+    this._byId.set(rootId, this.root);
+    this._wireArt();
+    live.add(this);
+    this.refresh();
+  }
+  // --- reading values ---
+  /** The document of a package: local ones from this module, the rest from the host. */
+  _doc(pkg) {
+    if (this._local.has(pkg) || pkg in localDocs) return localDocs[pkg];
+    if (this._opts.data) return this._opts.data(pkg);
+    const g = globalThis.gnext;
+    return g && typeof g.data === "function" ? g.data(pkg) : void 0;
+  }
+  /**
+   * The snapshot a function receives: `data[pkg]` is the current document of any package, local or wire. The
+   * packages the layout names are listed up front; any other package is read when the function asks for it.
+   */
+  snapshot() {
+    const known = {};
+    for (const p of this.reads) known[p] = this._doc(p);
+    for (const p of Object.keys(localDocs)) known[p] = localDocs[p];
+    for (const p of this._opts.reads || []) known[p] = this._doc(p);
+    return new Proxy(known, { get: (t, k) => typeof k === "string" ? k in t ? t[k] : this._doc(k) : void 0 });
+  }
+  /**
+   * Resolves a compiled value now.
+   * @param v The value.
+   * @param ctx `{event, prop, row, key, index}`; the event of an action, or a widget part's context.
+   * @returns The value.
+   */
+  resolve(v, ctx = {}) {
+    if (!isBound(v)) return v;
+    if (isTemplate(v)) return render(v, (pkg, path) => lookup(this._doc(pkg), path));
+    if (v.bind) return lookup(this._doc(v.bind.pkg), v.bind.path);
+    if (v.fn !== void 0) {
+      const fn = this._opts.fns?.[v.fn];
+      if (!fn) return void 0;
+      return fn(this.snapshot(), ctx.event !== void 0 ? ctx.event : ctx);
+    }
+    if (v.token !== void 0) return this._palette?.token(v.token);
+    if (v.event !== void 0) return lookup(ctx.event, v.event);
+    if (v.prop !== void 0) return lookup(ctx.prop, v.prop);
+    if (v.row !== void 0) return v.row === "$key" ? ctx.key : lookup(ctx.row, v.row);
+    return void 0;
+  }
+  _resolveArgs(args, event) {
+    if (isBound(args) && (args.fn !== void 0 || args.bind || args.tpl || args.event !== void 0 || args.token !== void 0)) return this.resolve(args, { event });
+    if (Array.isArray(args)) return args.map((a) => this._resolveArgs(a, event));
+    if (isObj(args)) {
+      const out = {};
+      for (const k of Object.keys(args)) out[k] = this._resolveArgs(args[k], event);
+      return out;
+    }
+    return args;
+  }
+  // --- building ---
+  /** The id of a node: its own id inside this layout, or its path. */
+  _nid(n, path) {
+    return `${this.id}:${n.id !== void 0 && n.id !== "" ? n.id : path}`;
+  }
+  _build(n, path, parentDir, onArt) {
+    const id = this._nid(n, path);
+    const props = { id };
+    const layout2 = {};
+    const binds = [];
+    const follows = [];
+    const raw8 = n.props || {};
+    let fallback = [];
+    for (const k of Object.keys(raw8)) {
+      const v = raw8[k];
+      if (k === "fallback") {
+        if (typeof v === "string") fallback = v.split(/\s+/).filter(Boolean);
+        continue;
+      }
+      if (isBound(v)) {
+        if (v.bind || v.tpl || v.fn !== void 0) binds.push([k, v]);
+        else if (v.token !== void 0) follows.push([k, v.token]);
+        continue;
+      }
+      const val2 = coerce(k, String(v));
+      switch (k) {
+        case "weight":
+          layout2.grow = val2;
+          break;
+        case "size":
+          layout2.size = parentDir === "row" ? { w: unit(val2) } : { h: unit(val2) };
+          break;
+        case "gap":
+        case "pad":
+          layout2[k] = unit(val2);
+          break;
+        case "style":
+          props.role = val2;
+          break;
+        case "show-if":
+          binds.push(["visible", val2]);
+          break;
+        default:
+          props[k] = val2;
+      }
+    }
+    for (const [k, v] of binds) {
+      if (k === "show-if") continue;
+    }
+    if (typeof raw8["show-if"] === "string") {
+      const idx = binds.findIndex(([k]) => k === "visible");
+      if (idx >= 0) binds.splice(idx, 1);
+      if (!truthy(raw8["show-if"])) props.visible = false;
+    }
+    if (isBound(raw8["show-if"])) {
+      const v = raw8["show-if"];
+      if (v.bind || v.tpl || v.fn !== void 0) binds.push(["visible", v]);
+    }
+    if (n.anchor) layout2.anchor = n.anchor;
+    if (Object.keys(layout2).length) props.layout = layout2;
+    if (n.columns) props.columns = n.columns.map((c) => ({ ...c }));
+    const dir = n.w === "hbox" ? "row" : "col";
+    const def = defs.get(n.w);
+    let el = null;
+    let kids = [];
+    if (def && abi.art.available) {
+      el = this._buildDefInstance(def, n, { id, ...props.layout ? { layout: props.layout } : {}, ...props.visible === false ? { visible: false } : {} }, id);
+      for (let i = binds.length - 1; i >= 0; i--) if (binds[i][0] !== "visible") binds.splice(i, 1);
+      follows.length = 0;
+    } else {
+      const names = def ? fallbackNames(def.fallback) : [n.w, ...fallback];
+      if (def) reportDegraded("widget", def.id, "unsupported_widget");
+      const w = names.find((x) => MAKERS[x]);
+      if (!w) {
+        reportDegraded("widget", n.w, "unsupported_widget");
+        const text = typeof raw8.label === "string" ? raw8.label : typeof raw8.text === "string" ? raw8.text : n.w;
+        el = MAKERS.label({ id, text }, []);
+      } else {
+        if (w !== n.w && !def) reportDegraded("widget", n.w, "unsupported_widget");
+        if (w === "vbox" || w === "hbox" || w === "stack" || w === "grid" || w === "tabs" || w === "frame") {
+          const d = w === "hbox" ? "row" : "col";
+          kids = (n.children || []).map((c, i) => this._build(c, `${path}.${i}`, d, onArt)).filter(Boolean);
+        }
+        el = MAKERS[w](props, kids);
+        if (w === "slot") this._slots.push(el);
+      }
+    }
+    if (!el) return null;
+    this._byId.set(id, el);
+    for (const [k, v] of binds) this._bindProp(el, id, k, v);
+    for (const [k, t] of follows) this._followToken(el, k, t);
+    if (n.on && n.on.length) this._wireActions(el, n.on);
+    return el;
+  }
+  _bindProp(el, id, prop, v) {
+    if (!isBound(v)) return;
+    if (isTemplate(v)) {
+      this._bindTemplate(el, id, prop, v);
+    } else if (v.bind) {
+      el.bind(prop, this._source(v.bind.pkg, v.bind.path));
+    } else if (v.fn !== void 0) {
+      this._fnNodes.add(v.fn);
+      el.bind(prop, `data:${fnPath(this.id, v.fn)}`);
+    }
+  }
+  /**
+   * A filtered binding or a template (amendment A11). Native when the host's expression language has what it
+   * needs: one `computed` expression over the bound sources, evaluated by the host with no script. Otherwise it
+   * degrades: the value is computed in script on every refresh, like a `{fn}`, and reported once.
+   */
+  _bindTemplate(el, id, prop, v) {
+    const native = nativeExpr(v, abi.expr ? abi.expr.functions : BASE_FUNCTIONS, (pkg, path) => this._source(pkg, path));
+    if (native) {
+      el.bind(prop, new Computed(native.expr, native.vars));
+      return;
+    }
+    reportDegraded("feature", "template", "not_implemented");
+    const name = `_t${this._tplNodes.size}`;
+    this._tplNodes.set(name, v);
+    el.bind(prop, `data:${fnPath(this.id, name)}`);
+    void id;
+  }
+  _source(pkg, path) {
+    const local2 = this._local.has(pkg) || pkg in localDocs;
+    return `${local2 ? "data" : "gmcp"}:${pkg}${path ? "." + path : ""}`;
+  }
+  _followToken(el, prop, token) {
+    if (!this._palette) return;
+    this._palette.follow(token, (value) => el.set({ [prop]: value }));
+  }
+  // --- art: parts, hits and animations ---
+  _wireArt() {
+    const a = this._artEl;
+    const spec = this._spec;
+    if (!a) {
+      if (spec.parts?.length || spec.hits?.length || spec.animate?.length) {
+        reportDegraded("feature", "art", "not_implemented");
+      }
+      this._wireAnimations(null);
+      return;
+    }
+    for (const p of spec.parts || []) {
+      for (const attr2 of ["fill", "stroke"]) {
+        const v = p[attr2];
+        if (v === void 0) continue;
+        if (isBound(v) && v.token !== void 0) this._partTokens.push({ ref: p.ref, attr: attr2, token: v.token });
+        else if (isBound(v)) this._partTokens.push({ ref: p.ref, attr: attr2, token: "" }), this._partsLast.delete(p.ref);
+        else a.part(p.ref, { [attr2]: v });
+      }
+    }
+    for (const h of spec.hits || []) {
+      this._hitTokens.push({ ref: h.ref, hit: h });
+      this._registerHit(a, h);
+    }
+    this._wireAnimations(a);
+  }
+  _registerHit(a, h) {
+    const opts = {};
+    const hover = isBound(h.hoverFill) ? this.resolve(h.hoverFill) : h.hoverFill;
+    if (hover !== void 0) opts.hoverFill = hover;
+    if (h.downScale !== void 0) opts.downScale = h.downScale;
+    if (h.name !== void 0) opts.name = h.name;
+    if (h.key !== void 0) opts.key = h.key;
+    if (h.value !== void 0) opts.value = h.value;
+    a.hit(h.ref, opts, (e) => {
+      const v = e.value || {};
+      const ev = { key: v.key ?? h.value ?? h.ref, id: h.ref, value: v.value, x: v.x, y: v.y };
+      this._runActions(h.on || [], ev, null);
+    });
+  }
+  _wireAnimations(a) {
+    for (const an of this._spec.animate || []) {
+      const key = `${an.ref}|${an.effect}`;
+      const nodeId = `${this.id}:${an.ref}`;
+      this._anims.set(key, { when: an.when, whenIn: an.whenIn, effect: an.effect, period: an.period, target: this._byId.has(nodeId) ? nodeId : "", stop: null });
+    }
+    void a;
+  }
+  // --- widget definitions ---
+  _buildDefInstance(def, n, props, id) {
+    const { src: _s, ...rest } = props;
+    void _s;
+    const el = new ArtElement({ ...rest, src: def.art, alt: def.id });
+    const inst = new DefInstance(this, def, n, el);
+    this._instances.push(inst);
+    for (const h of def.hits || []) {
+      el.hit(h.ref, { hoverFill: isBound(h.hoverFill) ? void 0 : h.hoverFill, name: h.name, value: h.value }, (e) => {
+        const v = e.value || {};
+        const ev = { key: v.key ?? h.value ?? h.ref, id: h.ref, value: v.value, x: v.x, y: v.y };
+        for (const a of h.on || []) {
+          if (a.emit) this._emitOn(el, a.emit, ev);
+          else this._runActions([a], ev, el);
+        }
+      });
+    }
+    void id;
+    return el;
+  }
+  /** Raises an event on an element, as the host would; its actions and listeners run. @internal */
+  _emitOn(el, name, ev) {
+    const evt = { type: name, target: el, value: ev.value, key: ev.key, item: ev.value, x: ev.x, y: ev.y, stopPropagation() {
+    } };
+    dispatchEvent(el, evt);
+  }
+  // --- actions (3.2.6, amendments A2 and A3) ---
+  _wireActions(el, actions) {
+    const byEvent = /* @__PURE__ */ new Map();
+    for (const a of actions) {
+      const l = byEvent.get(a.event) || [];
+      l.push(a);
+      byEvent.set(a.event, l);
+    }
+    for (const [event, list] of byEvent) {
+      el.on(event, (e) => {
+        if (e.target !== el && e.key === void 0 && event !== "click") return;
+        this._runActions(list, eventOf(e, el), el);
+      });
+    }
+  }
+  _runActions(list, ev, use) {
+    for (const a of list) {
+      if (a.emit !== void 0) {
+        if (use) this._emitOn(use, a.emit, ev);
+        continue;
+      }
+      if (a.show !== void 0) {
+        this.show(String(this.resolve(a.show, { event: ev })));
+        continue;
+      }
+      if (a.set !== void 0) {
+        const path = a.set.includes(":") ? a.set.slice(a.set.indexOf(":") + 1) : a.set.replace(/^ui\./, "");
+        ui.set(path, this.resolve(a.to, { event: ev }));
+        continue;
+      }
+      if (a.cmd !== void 0) {
+        const args = a.args === void 0 ? {} : this._resolveArgs(a.args, ev);
+        (this._opts.send || defaultSend)(a.cmd, args);
+      }
+    }
+  }
+  /**
+   * Runs an element's event programmatically: the same path a host event takes. For scripts, tests, and a
+   * keyboard fallback on a host without hit regions.
+   *
+   * @param node The node's id as written in the layout (`hull`), or its path (`0.1`).
+   * @param name The event name.
+   * @param payload `{key, value, x, y}`.
+   */
+  event(node2, name, payload = {}) {
+    const el = this._byId.get(`${this.id}:${node2}`) || this._byId.get(node2);
+    if (!el) return;
+    this._emitOn(el, name, { ...payload, id: el.id });
+  }
+  /**
+   * Finds an element of the layout by the id written in the layout.
+   * @param id The node id.
+   * @returns The element, or undefined.
+   */
+  element(id) {
+    return this._byId.get(`${this.id}:${id}`) || this._byId.get(id);
+  }
+  // --- the recompute ---
+  /**
+   * Recomputes everything that depends on data: the palette, colours that follow tokens, the values of
+   * `{fn}` bindings, package-drawn widgets and effects. It runs once per call; script data changes should call it
+   * once per turn (`watch` does). Values are written only when they changed.
+   *
+   * @returns This layout.
+   */
+  refresh() {
+    if (this._dead) return this;
+    const snap = this.snapshot();
+    const pal = this._palette;
+    if (pal) {
+      const by = this._spec.palettes?.by;
+      const key = by ? lookup(this._doc(by.pkg), by.path) : void 0;
+      const changed = pal.use(key === void 0 || key === null ? pal.spec.default : String(key));
+      if (changed || !this._paletteApplied) {
+        this._paletteApplied = true;
+        pal._apply();
+        this._applyPartTokens();
+        if (this._opts.themeState && abi.wm.theme.state) abi.wm.theme.state(pal.key);
+        const a = this._artEl;
+        if (a) {
+          for (const h of this._hitTokens) if (isBound(h.hit.hoverFill)) this._registerHit(a, h.hit);
+        }
+      }
+    }
+    for (const name of this._fnNodes) {
+      const fn = this._opts.fns?.[name];
+      if (!fn) continue;
+      let v;
+      try {
+        v = fn(snap);
+      } catch (e) {
+        abi.log("error", `cairn.layout: ${name}: ${String(e)}`);
+        continue;
+      }
+      const j = JSON.stringify(v === void 0 ? null : v);
+      if (this._fnLast.get(name) !== j) {
+        this._fnLast.set(name, j);
+        data.set(fnPath(this.id, name), v === void 0 ? null : v);
+      }
+    }
+    for (const [name, tv] of this._tplNodes) {
+      const text = render(tv, (pkg, path) => lookup(this._doc(pkg), path));
+      if (this._fnLast.get(name) !== text) {
+        this._fnLast.set(name, text);
+        data.set(fnPath(this.id, name), text);
+      }
+    }
+    for (const inst of this._instances) inst.update();
+    this._runAnimations();
+    for (const c of this._children.values()) c.refresh();
+    return this;
+  }
+  _applyPartTokens() {
+    const a = this._artEl;
+    if (!a || !this._palette) return;
+    for (const pt of this._partTokens) {
+      if (pt.token === "") continue;
+      const value = this._palette.token(pt.token);
+      if (value === void 0) continue;
+      const k = `${pt.ref}|${pt.attr}`;
+      if (this._partsLast.get(k) === value) continue;
+      this._partsLast.set(k, value);
+      a.part(pt.ref, { [pt.attr]: value });
+    }
+  }
+  _runAnimations() {
+    const a = this._artEl;
+    for (const [key, an] of this._anims) {
+      let on;
+      if (an.whenIn && an.whenIn.length) {
+        const raw8 = this.resolve(an.when);
+        const text = raw8 === void 0 ? void 0 : valueText(raw8).toLowerCase();
+        on = text !== void 0 && an.whenIn.some((w) => w.toLowerCase() === text);
+      } else on = truthy(this.resolve(an.when));
+      if (on && an.stop === null) {
+        const ref = key.split("|")[0];
+        if (an.target) {
+          const el = this._byId.get(an.target);
+          const h = el.effect(an.effect, { period: an.period });
+          an.stop = () => h.stop?.();
+        } else if (a) {
+          an.stop = a.groupEffect(ref, an.effect, { period: an.period });
+        } else {
+          an.stop = () => void 0;
+        }
+      } else if (!on && an.stop !== null) {
+        an.stop();
+        an.stop = null;
+      }
+    }
+  }
+  /**
+   * Subscribes the layout to a script's data events: every package the layout reads, and every local one,
+   * refreshes it. Returns a function that removes the subscriptions.
+   *
+   * @param g The script's `gnext` object (`gnext.on("data", pkg, fn)`, `gnext.off`).
+   * @returns Stops watching.
+   */
+  watch(g) {
+    const handles = [];
+    let queued = false;
+    const kick = () => {
+      if (queued) return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        this.refresh();
+      });
+    };
+    const all = /* @__PURE__ */ new Set([...this.reads, ...this._opts.reads || []]);
+    for (const p of all) if (!this._local.has(p)) handles.push(g.on("data", p, kick));
+    return () => handles.forEach((h) => g.off && g.off(h));
+  }
+  // --- views and slots (A6) ---
+  /**
+   * Draws another view in this layout's slot (the slot whose region is `main`) and calls `onShow`. The view
+   * is a layout of `opts.views`; it is loaded once and kept. `Nav:views` is republished with the view marked
+   * active.
+   *
+   * @param view The view's name.
+   * @returns This layout.
+   */
+  show(view2) {
+    const entry = this._opts.views?.[view2];
+    this._shown = view2;
+    if (entry) {
+      let child = this._children.get(view2);
+      if (!child) {
+        const spec = "layout" in entry && entry.layout ? entry.layout : entry;
+        const fns = "layout" in entry && entry.layout ? entry.fns : void 0;
+        child = new _Layout(spec, { ...this._opts, fns: fns || this._opts.fns, _inSlot: true });
+        this._children.set(view2, child);
+      }
+      for (const s of this._slots) if (s.region === "main") s.fill(child);
+      child.refresh();
+    }
+    if (this._opts.views) {
+      const title = (name) => name.charAt(0).toUpperCase() + name.slice(1);
+      const nav = { views: Object.keys(this._opts.views).map((name) => ({ name, title: title(name), active: name === view2 })) };
+      if (view2 in this._opts.views) nav.active = { name: view2, title: title(view2) };
+      publish("Nav", nav);
+    }
+    if (this._opts.onShow) this._opts.onShow(view2);
+    return this;
+  }
+  /** The view shown in the slot now, or null. */
+  get shown() {
+    return this._shown;
+  }
+  /**
+   * The name of the palette in force, or null if the layout has none.
+   * @returns The palette's name.
+   */
+  palette() {
+    return this._palette ? this._palette.key : null;
+  }
+  /** The layout's palette object, or null. */
+  get palettes() {
+    return this._palette;
+  }
+  /**
+   * Adds the layout's root to a container (a window or a slot).
+   * @param target The container.
+   * @returns This layout.
+   * @throws {CairnError} `TEXTPORT_REQUIRED` for a layout whose screen says `textport="none"` that is not in a slot.
+   */
+  mount(target) {
+    if (this._spec.screens[0].textport === "none" && !this._opts._inSlot && !(target instanceof Slot)) {
+      throw new CairnError("TEXTPORT_REQUIRED", `layout ${this.id} has textport="none" and must be drawn in a slot`);
+    }
+    target.add(this.root);
+    this._mounted = true;
+    flush();
+    return this;
+  }
+  /**
+   * Removes the layout's root from its container.
+   * @returns This layout.
+   */
+  unmount() {
+    if (this.root.parent) this.root.parent.remove(this.root);
+    this._mounted = false;
+    return this;
+  }
+  /** Stops effects, removes the root and forgets the layout. */
+  destroy() {
+    this._dead = true;
+    for (const an of this._anims.values()) if (an.stop) an.stop();
+    for (const c of this._children.values()) c.destroy();
+    this.root.dispose();
+    live.delete(this);
+  }
+};
+var DefInstance = class {
+  constructor(layout2, def, node2, el) {
+    __publicField(this, "layout", layout2);
+    __publicField(this, "def", def);
+    __publicField(this, "node", node2);
+    __publicField(this, "el", el);
+    __publicField(this, "_last", /* @__PURE__ */ new Map());
+    __publicField(this, "_wired", /* @__PURE__ */ new Set());
+  }
+  _props() {
+    const out = {};
+    for (const p of this.def.props || []) out[p.name] = p.default;
+    const raw8 = this.node.props || {};
+    for (const k of Object.keys(raw8)) out[k] = this.layout.resolve(raw8[k]);
+    return out;
+  }
+  _attrs(m, ctx) {
+    const out = {};
+    for (const k of Object.keys(m)) {
+      let v = this.layout.resolve(m[k], ctx);
+      if (typeof v === "string" && v.startsWith("@")) v = this.layout.resolve({ token: v.slice(1) }) ?? v;
+      if (v !== void 0 && v !== null) out[k] = v;
+    }
+    return out;
+  }
+  update() {
+    const prop = this._props();
+    for (const p of this.def.parts || []) {
+      const attrs = this._attrs(p.attrs, { prop, ref: p.ref });
+      const k = `part|${p.ref}`;
+      const j = JSON.stringify(attrs);
+      if (this._last.get(k) !== j) {
+        this._last.set(k, j);
+        this.el.part(p.ref, attrs);
+      }
+    }
+    for (const rep of this.def.repeats || []) {
+      const rows2 = rowList(this.layout.resolve(rep.rows, { prop }));
+      const out = rows2.map((r, i) => {
+        const ctx = { prop, row: r.value, key: r.key, index: i };
+        const row = { key: r.key, value: r.value, clickable: (rep.on || []).length > 0 };
+        const parts = [];
+        for (const p of rep.parts || []) {
+          const attrs = this._attrs(p.attrs, { ...ctx, ref: p.ref || "" });
+          if (p.ref) parts.push({ ref: p.ref, attrs });
+          else row.self = { ...row.self || {}, ...attrs };
+        }
+        if (parts.length) row.parts = parts;
+        return row;
+      });
+      const k = `rep|${rep.ref}`;
+      const j = JSON.stringify(out);
+      if (this._last.get(k) !== j) {
+        this._last.set(k, j);
+        this.el.repeat(rep.ref, out);
+        this._wireRowHits(rep);
+      }
+    }
+  }
+  _wireRowHits(rep) {
+    if (this._wired.has(rep.ref) || !(rep.on && rep.on.length)) return;
+    this._wired.add(rep.ref);
+    this.el.on("hit", (e) => {
+      const v = e.value || {};
+      if (v.repeat !== rep.ref) return;
+      const ev = { key: v.key, id: this.node.id, value: v.value, x: v.x, y: v.y };
+      for (const a of rep.on || []) {
+        if (a.emit) this.layout._emitOn(this.el, a.emit, ev);
+      }
+    });
+  }
+};
+function unit(n) {
+  return typeof n === "number" ? `${n}u` : String(n);
+}
+function fnPath(layoutId, name) {
+  return `_fn.${layoutId}.${name}`;
+}
+function fallbackNames(f) {
+  if (!f) return ["label"];
+  return Array.isArray(f) ? f : String(f).split(/\s+/).filter(Boolean);
+}
+function eventOf(e, el) {
+  const item = e.item !== void 0 ? e.item : void 0;
+  let key = e.key;
+  if (key === void 0) {
+    if (isObj(item)) key = item.key ?? item.id ?? item.name;
+    else if (item !== void 0) key = item;
+    else if (typeof e.value === "string" || typeof e.value === "number") key = e.value;
+  }
+  return { key, value: e.value !== void 0 ? e.value : item, id: el ? el.id : void 0, x: e.x, y: e.y };
+}
+function scan(v, out) {
+  if (Array.isArray(v)) {
+    v.forEach((x) => scan(x, out));
+  } else if (isObj(v)) {
+    if (isObj(v.bind) && typeof v.bind.pkg === "string") out.add(v.bind.pkg);
+    if (isObj(v.by) && typeof v.by.pkg === "string") out.add(v.by.pkg);
+    for (const k of Object.keys(v)) scan(v[k], out);
+  }
+}
+function renderTemplate(v, read) {
+  return render(v, read);
+}
+function templateExpr(v, funcs = BASE_FUNCTIONS, source = (pkg, path) => `gmcp:${pkg}${path ? "." + path : ""}`) {
+  return nativeExpr(v, funcs, source);
+}
+function load(compiled, opts = {}) {
+  return new Layout(compiled, opts);
+}
+function loadSource(src, opts = {}) {
+  const compiled = typeof src.compiled === "string" ? JSON.parse(src.compiled) : src.compiled;
+  const xml2 = src.xml;
+  if (xml2 === void 0 && compiled === void 0) throw new CairnError("BAD_LAYOUT", "loadSource needs xml, compiled, or both");
+  let spec;
+  let how;
+  const native = abi.layout && typeof abi.layout.parse === "function" ? abi.layout : null;
+  if (xml2 !== void 0 && native) {
+    const r = native.parse(xml2);
+    spec = typeof r === "string" ? JSON.parse(r) : r;
+    how = "native";
+  } else if (compiled !== void 0 && (xml2 === void 0 || compiled.sourceFnv === fnv1a(xml2))) {
+    spec = compiled;
+    how = "compiled";
+  } else {
+    spec = parseXML(xml2);
+    how = "parsed";
+  }
+  const l = new Layout(spec, opts);
+  l.source = how;
+  return l;
+}
+function defineWidgets(src) {
+  let doc = src;
+  if (typeof src === "string") doc = src.trimStart().startsWith("{") ? JSON.parse(src) : parseWidgetDefsXML(src);
+  const ids = [];
+  for (const d of doc.defs || []) {
+    defineWidget(d);
+    ids.push(d.id);
+  }
+  return ids;
+}
+var layout = {
+  load,
+  loadSource,
+  parseXML,
+  parseXMLChunked,
+  fromDOM,
+  parseWidgetDefsXML,
+  fnv1a,
+  publish,
+  ui,
+  palette,
+  art,
+  hit: hit2,
+  slot,
+  defineWidget,
+  defineWidgets,
+  widgetDefs,
+  Palette,
+  Layout,
+  ArtElement,
+  Slot,
+  PART_ATTRS,
+  rowList,
+  lookup,
+  renderTemplate,
+  templateExpr
+};
+
 // src/index.ts
 var features = {};
 var api = {
@@ -2038,6 +4085,8 @@ var api = {
   CairnError,
   CairnUnsupported,
   features,
+  layout,
+  xml,
   wm,
   Stack,
   Grid,
@@ -2132,6 +4181,7 @@ export {
   features,
   flush,
   from,
+  layout,
   parallel,
   reducedMotion,
   requiresEngine,
@@ -2141,5 +4191,6 @@ export {
   verb,
   version,
   wm,
-  workspace
+  workspace,
+  xml
 };

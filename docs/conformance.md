@@ -173,3 +173,33 @@ the `3.2` sections named in brackets.
 - **`actions`** (`on` actions and keyboard operation; 6.6, 6.7). Not assessed in this pass: cairn has event handlers, not action declarations.
 - **`panels`** (3.2.8) and **`frames`** (3.2.9). Not assessed in this pass. `Stack`, `Grid`, `Split`, `Tabs` and `Frame` exist; their rules were out of this task.
 - **`animation`** (transitions, states, effects and the `cairn.anim` calls; 6.17). Needs all of the following, because the set is all or nothing: a host that animates (wpmu has none, so every effect and tween is a degraded stub, and the set would need the effects drawn); the host states (L3, the library side is done, down, focus and selected wait for the host); triggers and change hooks (L4, host work); reduced motion (L5, the host must report it); and the report of degraded declarations (L1). The `cairn.anim` calls, the easings and the properties conform already.
+
+
+## 3.2.2 The layout document and 3.2.6 Actions (the layout loader)
+
+Added with `cairn.layout` (docs/layout.md). Rows marked **proposal** test grammar from the proposed GMCP+ amendments
+(A1 to A11), which is not in the specification until the owner accepts it. Evidence: `tests/xmldom.mjs`, `tests/xml.mjs`,
+`tests/layout.mjs` and their vectors (`tests/vectors/`).
+
+| # | Rule | Status | Evidence |
+|---|---|---|---|
+| 2.1 | A layout is XML with `format`, `id`, `version`, optional `<tokens>` and one or more `<screen>` | conforms | `cairn.layout.parseXML` and `fromDOM` read it; identical to the reference compiler on 40 vectors (`tests/xml.mjs`). |
+| 2.2 | A bound attribute is a data path `{@Pkg:path}` or a function `{fn:name}`; no expression language | conforms | `parseValue` (src/layoutxml.ts); `{fn:bad name}` stays a fixed string (vector `e06-bindings`). |
+| 2.3 | `<on event cmd args>` actions | conforms | `Layout._runActions`; vectors `table-select-placeholders`, `hit-part-native`. |
+| 2.4 | `set {path, to}` sets client UI state | conforms | `cairn.layout.ui.set`; vector `table-select-placeholders` (data.set of `UI`). |
+| 2.5 | `sound {cue}` action | divergent | Not read: the compiler and the loader carry `cmd`, `set`, `show` and `emit` only. Left until the sound map lands in cairn. |
+| 2.6 | Every screen has exactly one textport | conforms | A `textport` widget is built as `Textport`. The `textport="none"` form (A6, **proposal**) is read into the compiled screen and enforced by `mount` (`TEXTPORT_REQUIRED`, `tests/layout.mjs`). |
+| 2.7 | A node with `anchor` takes the bounds of the art group | degrades | Sent as the layout hint `anchor` (**proposed ABI**); a host without `abi.art` draws the node in flow. |
+| 2.8 | `<svg-part ref fill>` recolours an art group | degrades | `ArtElement.part`; native with `abi.art`, kept and reported (`feature art`) without (vectors `palette-native-art`, `palette-degraded-art`). |
+| 2.9 | `<animate>` plays a standard effect while its condition holds | conforms | `cairn.anim.effect` on a node, `groupEffect` on an art group (vectors `animate-when`, `animate-art-group`). |
+| 2.10 | A widget the client does not draw falls back (3.2.5) | conforms | `fallback` names, then a label; reported once (vector `fallback-widgets`). |
+| 6.1 | `show-if` shows a node while the bound value is true | conforms | `visible` bound natively; vector `show-if-published-view`. |
+| A1 | Client-local data packages `UI`, `Nav`, `gnext.publish` (**proposal**) | conforms | `layout.publish`, `layout.ui`, `Nav` republished by `show` (vector `slot-show`). |
+| A2 | Event placeholders in `args`, `to`, `show`; `args` as `{fn}` (**proposal**) | conforms | Vector `table-select-placeholders`. |
+| A3 | The `show` action (**proposal**) | conforms | Vector `slot-nav-action`. |
+| A4 | `<hit>` regions on art (**proposal**) | degrades | `ArtElement.hit`, `fire` (vectors `hit-part-native`, `hit-part-degraded`). Keyboard operation is the host's. |
+| A5 | `<widget-def>` package-drawn widgets (**proposal**) | degrades | `defineWidget`; native with `abi.art`, the declared fallback without (vectors `widgetdef-native`, `widgetdef-degraded`). |
+| A6 | Slots and regions (**proposal**) | conforms | `Slot`, `Layout.show` (vector `slot-show`). |
+| A7 | Palettes chosen by a bound value, `@color.x` tokens (**proposal**) | conforms | `Palette`; `full`, `edge` and `off` (vectors `palette-*`). |
+| A9 | Compiled layouts, native/compiled/parsed loading (**proposal**) | conforms | `loadSource`, `parseXML`, `sourceFnv` (`tests/xml.mjs`). |
+| A11 | Text templates and filters, `Nav:active`, `when-in` (**proposal**) | conforms / degrades | Native `computed` when the host's expression language has the functions, else script (`feature template`); vectors `template-native`, `template-base-host`, `template-degraded`, `template-actions`, `animate-when-in*`, `nav-active`; `tests/xml.mjs` e20 to e24. One difference from the paper text: an unknown filter leaves the attribute fixed (the reference compiler), not a load error. |

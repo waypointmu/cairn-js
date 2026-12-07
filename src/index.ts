@@ -47,6 +47,8 @@ import { Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen
 import { anim, tween, effect, sequence, parallel, ease, EFFECTS, AnimHandle, reducedMotion } from "./anim";
 import { CairnError, CairnUnsupported } from "./errors";
 import { EASINGS } from "./ease";
+import { layout } from "./layout";
+import { xml } from "./xml";
 
 /**
  * The feature sets this build claims (GMCP+ section 3.2.11). A set is claimed only when every part
@@ -56,11 +58,14 @@ export const features: Record<string, string> = {};
 
 export { abiVersion, requiresEngine, version } from "./version";
 
+export { layout, xml };
 export { Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen, anim, tween, effect, sequence, parallel, ease, EFFECTS, AnimHandle, CairnError, CairnUnsupported, EASINGS, reducedMotion };
 
 const api = {
   version, abi: abiVersion, reducedMotion,
   Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen, anim, CairnError, CairnUnsupported, features,
+  layout,
+  xml,
   wm,
   Stack,
   Grid,

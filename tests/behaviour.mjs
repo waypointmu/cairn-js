@@ -240,9 +240,10 @@ assert.equal(seq2.done, true, "the sequence finishes when its last handle stops"
 // copy of the ABI is loaded against a recording host, so these calls do not depend on the rest.
 {
   const hostCalls = [];
+  // args is copied: some engines hand a proxy trap their live argument stack
   const rec = (path) => new Proxy(() => undefined, {
     get: (_, k) => rec(path + "." + String(k)),
-    apply: (_, __, args) => { hostCalls.push([path, args]); return path === "timer.after" ? 7 : path === "timer.every" ? 8 : undefined; },
+    apply: (_, __, args) => { hostCalls.push([path, [...args]]); return path === "timer.after" ? 7 : path === "timer.every" ? 8 : undefined; },
   });
   const saved = globalThis.wpmu;
   globalThis.wpmu = { ui: { _raw: rec("raw") }, timer: rec("timer"), log: { error() {}, warn() {}, info() {} } };
