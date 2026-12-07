@@ -2,7 +2,7 @@
 // screen: Screens: a named arrangement with an optional frame and a tiling root.
 
 import { abi } from "./host";
-import { flush, hooks, raw } from "./core";
+import { flush, hooks } from "./core";
 import { Container } from "./element";
 import { Window, windows } from "./window";
 

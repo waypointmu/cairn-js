@@ -290,10 +290,10 @@ async function loadCairn(host) {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 // --- L2: the version, the ABI version, the manifest, and the load-time ABI check
-assert.equal(globalThis.wpmu.ui.version, "0.2.0", "cairn.version is semver");
+assert.equal(globalThis.wpmu.ui.version, "0.9.1", "cairn.version is semver");
 assert.equal(globalThis.wpmu.ui.abi, 18, "cairn.abi is the ABI version the library needs");
 const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-assert.deepEqual(manifest, { id: "cairn", version: "0.2.0", abi: 18, requires: { engine: ">=0.1.0-beta9" } }, "the library record states the engine it needs");
+assert.deepEqual(manifest, { id: "cairn", version: "0.9.1", abi: 18, requires: { engine: ">=0.1.0-beta9" } }, "the library record states the engine it needs");
 {
   // A bundle whose ABI declares another version is refused at load, with reason abi_mismatch.
   const src = readFileSync(new URL("../dist/cairn.wpmu.js", import.meta.url), "utf8");

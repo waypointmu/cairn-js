@@ -6,6 +6,7 @@ import { Computed, Verb } from "./data";
 import { Container, Element, accessors } from "./element";
 import { CairnError } from "./errors";
 import { reportDegraded } from "./report";
+import { abi } from "./host";
 
 // ---------------------------------------------------------------------------------------------
 // Widgets.
@@ -251,7 +252,8 @@ export class ToggleElement extends Element {
    */
   constructor(p: Record<string, any> = {}) {
     const { text, value, role, ...rest } = p;
-    super("button", "button", { text: text ?? "", toggle: true, state: value ? "down" : "up", ...rest });
+    // A host that refuses props it does not know has no toggle flag; the state shows which way it is.
+    super("button", "button", { text: text ?? "", ...((abi as any).strictProps ? {} : { toggle: true }), state: value ? "down" : "up", ...rest });
     if (role) this._apply("style", { ...(rest.style || {}), fill: role });
     // The host sends a toggle's click with its new state ("down" or "up"); GMCP+ 3.2.4 names the
     // event `change`, with the value as a boolean.

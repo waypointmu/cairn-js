@@ -2,7 +2,7 @@
 // window: Windows: surfaces, z-order and focus, managed by the window manager.
 
 import { abi } from "./host";
-import { flush, raw, registry } from "./core";
+import { flush, registry } from "./core";
 import { Container, Length, Size, len, nextSeq } from "./element";
 
 // ---------------------------------------------------------------------------------------------

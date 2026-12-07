@@ -1044,9 +1044,9 @@ call.
 |---|---|---|
 | `abi.version` | host file | `18` |
 | `abiVersion` | `src/version.ts`; `cairn.abi` | `18` |
-| `version` | `src/version.ts`; `cairn.version` | `"0.2.0"` |
+| `version` | `src/version.ts`; `cairn.version` | `"0.9.1"` |
 | `requiresEngine` | `src/version.ts`; `cairn.requiresEngine` | `">=0.1.0-beta9"` |
-| `manifest.json` | repository root | `{ "version": "0.2.0", "abi": 18, "requires": { "engine": ">=0.1.0-beta9" } }` |
+| `manifest.json` | repository root | `{ "version": "0.9.1", "abi": 18, "requires": { "engine": ">=0.1.0-beta9" } }` |
 
 ---
 
@@ -1058,7 +1058,7 @@ Three numbers describe a build. Each changes for its own reason.
   or its return value, or when an entry is added or removed. It is declared by `version: 18` on the
   `abi` object in the host file. The library checks it at load (`src/version.ts`) with `!==`, and
   refuses the library with `ABI_MISMATCH` (reason `abi_mismatch`) on any other value.
-- **The cairn version** (`version`, semver, `0.2.0`) changes with the library. It does not change the
+- **The cairn version** (`version`, semver, `0.9.1`) changes with the library. It does not change the
   ABI by itself.
 - **The engine requirement** (`requires.engine`, `>=0.1.0-beta9`) is the minimum engine a host must be
   to run the library. It is recorded in `manifest.json`. The integer check is the fast check beneath
@@ -1244,6 +1244,20 @@ behaviour; the source is unchanged.
 21. **`docs/stubs.md` says "A port must provide every name in the ABI".** That is stricter than the
     list above. The minimum set is in Porting. `stubs.md` is not changed here.
 
+
+## Compiled art, canvas and strict props (optional)
+
+### `abi.canvas`, `abi.mudart`
+
+`abi.canvas` is true when the client shows a `canvas` node's pictures (`wpmu.ui._raw.canvas()`). `abi.mudart.frame(source,
+state)` and `abi.mudart.info(source)` are the host's reader of compiled art (`wpmu.ui._raw.mudart`); see mudart.md.
+`abi.mudart` is `undefined` when the host has none. cairn-js reads no art itself.
+
+### `abi.strictProps`
+
+True when the host refuses a whole window for one property a widget does not have (WaypointMU with the canvas query).
+cairn then fits stand-in widgets to what they take, leaves `toggle` off a toggle button and `alt` off a stack, and runs
+a bound `show-if` in script.
 
 ## Layout, art parts and hits (proposed, optional)
 

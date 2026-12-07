@@ -2,7 +2,7 @@
 // workspace: Workspaces: one full-screen environment for the front ends.
 
 import { abi } from "./host";
-import { Handler, Off, flush, raw, registry } from "./core";
+import { Handler, Off, flush, registry } from "./core";
 import { Element, len } from "./element";
 
 // ---------------------------------------------------------------------------------------------

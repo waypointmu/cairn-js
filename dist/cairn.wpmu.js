@@ -96,6 +96,21 @@ var abi = {
     // stop(id): stop an effect started with effect.
     stop: (...a) => host.ui.art.stop(...a)
   },
+  // strictProps: the engine refuses a whole window for one prop that a widget does not have (cairn-lua's rule:
+  // an engine with the canvas query does).
+  strictProps: typeof raw.canvas === "function",
+  // canvas: whether the client shows a canvas node's layers (pictures at places with click areas); a
+  // terminal does not. mudart: the client's compiled-art reader. frame(source, state) takes a .mudart's
+  // text or its path in the package and returns {viewBox, layers, hits, boxes, skipped?, fonts?}; info(source)
+  // returns {viewBox, ids, tags, states, animations, fonts} (API version 20; a host with it reads compiled art 0.2
+  // and runs its animations). Both optional.
+  get canvas() {
+    return typeof raw.canvas === "function" && raw.canvas() === true;
+  },
+  mudart: raw.mudart ? {
+    frame: (...a) => raw.mudart.frame(...a),
+    ...typeof raw.mudart.info === "function" ? { info: (...a) => raw.mudart.info(...a) } : {}
+  } : void 0,
   // xml: the host's own XML parser, layer 1 of the layout loader (cairn.xml.parse). Optional: absent when the host
   // has none, and cairn reads XML with its portable scanner. parse(text) returns the neutral DOM
   // {name, attrs, attrOrder, children, text, line, col} (docs/layout.md) or throws an error with line and col.
@@ -126,9 +141,16 @@ var abi = {
     cancel: (...a) => host.timer.cancel(...a)
   },
   // gmcp.supportReport(pkg, items): report what cairn degraded (GMCP+ 3.3.11). pkg "" is the client
-  // as a whole. Without a host report, the call does nothing (the degrade keeps the end state).
+  // as a whole. Without a host report, the call does nothing (the degrade keeps the end state). The report
+  // is advisory: the engine refuses it without GMCP or the permission, and that must not stop a window.
   gmcp: {
-    supportReport: typeof host.gmcp?.supportReport === "function" ? (...a) => host.gmcp.supportReport(...a) : () => void 0
+    supportReport: typeof host.gmcp?.supportReport === "function" ? (...a) => {
+      try {
+        return host.gmcp.supportReport(...a);
+      } catch {
+        return void 0;
+      }
+    } : () => void 0
   },
   // log(level, text): write to the host's log. level is "error", "warn" or "info".
   log: (level, text) => host.log[level](text),
@@ -175,7 +197,7 @@ var CairnUnsupported = class extends CairnError {
 };
 
 // src/version.ts
-var version = "0.2.0";
+var version = "0.9.1";
 var abiVersion = 18;
 var requiresEngine = ">=0.1.0-beta9";
 if (abi.version !== abiVersion) {
@@ -770,8 +792,8 @@ var Element = class {
     const ps = this._apply(k, v);
     if (this._tree && ps.length) queue(this._tree, ...ps);
   }
-  /** Sets several properties in one patch. */
-  set(props) {
+  /** Sets several properties in one patch. (Typed `any` so a slider, joystick and lights can set a value.) */
+  set(props, ..._more) {
     for (const k of Object.keys(props)) this._set(k, props[k]);
     return this;
   }
@@ -971,8 +993,8 @@ var Element = class {
     this._tree = null;
   }
 };
-function accessors(cls, names) {
-  for (const n of names) {
+function accessors(cls, names2) {
+  for (const n of names2) {
     Object.defineProperty(cls.prototype, n, {
       get() {
         return this._get(n);
@@ -1593,7 +1615,7 @@ var ToggleElement = class extends Element {
    */
   constructor(p = {}) {
     const { text, value, role, ...rest } = p;
-    super("button", "button", { text: text ?? "", toggle: true, state: value ? "down" : "up", ...rest });
+    super("button", "button", { text: text ?? "", ...abi.strictProps ? {} : { toggle: true }, state: value ? "down" : "up", ...rest });
     __publicField(this, "_ownChange", false);
     if (role) this._apply("style", { ...rest.style || {}, fill: role });
     this.on("click", (e) => {
@@ -2055,6 +2077,335 @@ function workspace(spec) {
   return ws;
 }
 
+// src/mudart.ts
+var clone = (v) => v === void 0 ? v : JSON.parse(JSON.stringify(v));
+function nativeArt() {
+  return Boolean(abi.art?.available);
+}
+function canDraw() {
+  return Boolean(abi.canvas && abi.mudart);
+}
+function readArt(source) {
+  const host2 = abi.mudart;
+  if (host2.info) return { source, info: host2.info(source) || {} };
+  host2.frame(source, {});
+  return { source };
+}
+function compiledArt(src, read) {
+  if (nativeArt() || !canDraw() || typeof src !== "string") return void 0;
+  const path = src.replace(/\.svg$/, ".mudart");
+  if (!path.endsWith(".mudart")) return void 0;
+  try {
+    return readArt(read ? read(path) : path);
+  } catch (e) {
+    abi.log("error", `cairn: ${path}: ${String(e?.message ?? e)}`);
+    return void 0;
+  }
+}
+var ArtElement = class extends Container {
+  /**
+   * @param props `src` (the drawing's path in the package), `alt`, `read` (reads the file, instead of the host)
+   *   and layout hints.
+   */
+  constructor(props = {}) {
+    const { src, doc: given, read, ...rest } = props;
+    const native = nativeArt();
+    const doc = !native && canDraw() ? given || compiledArt(src, read) : void 0;
+    if (!native && !doc && abi.strictProps) delete rest.alt;
+    super("art", native ? "art" : doc ? "canvas" : "stack", native && src !== void 0 ? { ...rest, src } : rest);
+    /** True when the host draws the art itself. */
+    __publicField(this, "native");
+    /** True when a compiled drawing is shown on the host's canvas. */
+    __publicField(this, "compiled");
+    __publicField(this, "_doc");
+    __publicField(this, "_parts", {});
+    __publicField(this, "_rows", {});
+    __publicField(this, "_hits", /* @__PURE__ */ new Map());
+    __publicField(this, "_deferred", []);
+    __publicField(this, "_pendingParts", /* @__PURE__ */ new Set());
+    __publicField(this, "_dirty", false);
+    __publicField(this, "_artStates", []);
+    __publicField(this, "_playing", []);
+    __publicField(this, "_runs", 0);
+    __publicField(this, "_fonts", false);
+    this.native = native;
+    this.compiled = doc !== void 0;
+    this._doc = doc;
+    if (!native && !doc) this._layout.dir = "col";
+    if (doc) this._draw();
+    this.on("hit", (e) => {
+      const v = e.value || {};
+      const h = this._hits.get(v.ref);
+      if (h) h.handler(e);
+    });
+  }
+  /** Works out the picture and hands it to the canvas. */
+  _draw() {
+    const doc = this._doc;
+    const hits = {};
+    for (const [ref, h] of this._hits) hits[ref] = { value: h.opts.value, name: h.opts.name };
+    const state = { parts: this._parts, rows: this._rows, hits };
+    if (doc.info) Object.assign(state, { states: this._artStates, animations: this._playing });
+    let frame;
+    try {
+      frame = abi.mudart.frame(doc.source, state);
+    } catch (e) {
+      abi.log("error", `cairn: ${String(e?.message ?? e)}`);
+      return;
+    }
+    if (!frame) return;
+    for (const what of frame.skipped || []) reportDegraded("feature", `art ${what}`, "not_implemented");
+    const fonts = !this._fonts && frame.fonts?.length ? { fonts: frame.fonts } : {};
+    if (frame.fonts?.length) this._fonts = true;
+    this.set({ ...fonts, viewBox: frame.viewBox, layers: frame.layers, hits: frame.hits, boxes: frame.boxes });
+  }
+  /** Draws a compiled drawing again, once per turn, however many changes were made in it. */
+  _redraw() {
+    if (this._dirty) return;
+    this._dirty = true;
+    queueMicrotask(() => {
+      this._dirty = false;
+      this._draw();
+    });
+  }
+  /** Runs a host art call once the element is mounted, in the microtask after the patches that mount it. */
+  _art(fn) {
+    if (!this.native) return;
+    if (this._tree) queueMicrotask(fn);
+    else this._deferred.push(fn);
+  }
+  _mount(tree) {
+    super._mount(tree);
+    const refs = [...this._pendingParts];
+    this._pendingParts.clear();
+    const todo = this._deferred.splice(0);
+    if (refs.length || todo.length) {
+      queueMicrotask(() => {
+        for (const ref of refs) abi.art.part(this.id, ref, clone(this._parts[ref]));
+        todo.forEach((f) => f());
+      });
+    }
+  }
+  /**
+   * Sets attributes of the named group `ref`: `fill`, `stroke`, `opacity`, `text`, `x`, `y`, `rotate`, `scale`,
+   * `visible`, `width`, `height`; on a compiled drawing also any slot it has, and `ref` may be `tag:<name>` for
+   * every layer with that tag. The call is remembered, so a part set before the element is mounted is applied
+   * at mount.
+   *
+   * @param ref The group's id in the drawing.
+   * @param attrs The attributes to set.
+   * @returns This element.
+   * @degrades Kept and reported once; nothing is drawn.
+   */
+  part(ref, attrs) {
+    this._parts[ref] = { ...this._parts[ref] || {}, ...attrs };
+    if (this.compiled) this._redraw();
+    else if (!this.native) reportDegraded("feature", "art", "not_implemented");
+    else if (this._tree) queueMicrotask(() => abi.art.part(this.id, ref, clone(attrs)));
+    else this._pendingParts.add(ref);
+    return this;
+  }
+  /** The attributes set on a group so far (what `part` remembered). */
+  parts(ref) {
+    return ref === void 0 ? clone(this._parts) : clone(this._parts[ref]);
+  }
+  /**
+   * Repeats the group `ref` once per row (the group is the template; it is not drawn itself). Each row
+   * carries its key, its value, the attributes of its clone (`self`), attributes of groups inside the clone
+   * (`parts`), and whether a click on it raises a `hit` event.
+   *
+   * @param ref The template group's id.
+   * @param rows `[{key, value, self, parts: [{ref, attrs}], clickable}]`.
+   * @returns This element.
+   * @degrades Reported once; nothing is drawn.
+   */
+  repeat(ref, rows2) {
+    if (this.compiled) {
+      this._rows[ref] = clone(rows2);
+      this._redraw();
+    } else if (!this.native) reportDegraded("feature", "art", "not_implemented");
+    else {
+      const copy = clone(rows2);
+      this._art(() => abi.art.repeat(this.id, ref, copy));
+    }
+    return this;
+  }
+  /** The same as `repeat`, under the name cairn-lua uses. */
+  repeatGroup(ref, rows2) {
+    return this.repeat(ref, rows2);
+  }
+  /**
+   * Makes the group `ref` a clickable region with hover feedback and keyboard operation. The handler gets
+   * the `hit` event: `value` is `{ref, key, value, x, y}` with the click's position in the drawing's units.
+   * A second call for the same `ref` replaces the first. A compiled drawing shows no hover feedback.
+   *
+   * @param ref The group's id.
+   * @param opts `hoverFill`, `downScale`, `name` (the accessible name), `key` (the keyboard letter), `value`
+   *   (the key the hit raises).
+   * @param handler Called on a hit.
+   * @returns A function that removes the region.
+   * @degrades The handler is kept, `fire` can run it, and `hit` is reported once as not implemented.
+   */
+  hit(ref, opts = {}, handler = () => void 0) {
+    this._hits.set(ref, { opts, handler });
+    if (this.compiled) this._redraw();
+    else if (!this.native) reportDegraded("feature", "hit", "not_implemented");
+    else this._art(() => abi.art.hit(this.id, ref, { ...opts }, dispatcher()));
+    return () => {
+      this._hits.delete(ref);
+      if (this.compiled) this._redraw();
+    };
+  }
+  /**
+   * Runs a hit region's handler as if it was clicked: the way a script (or a keyboard fallback on a host
+   * without art) operates a region.
+   *
+   * @param ref The group's id.
+   * @param extra Extra fields of the event value, such as `x` and `y`.
+   */
+  fire(ref, extra = {}) {
+    const h = this._hits.get(ref);
+    if (!h) return;
+    const value = { ref, key: h.opts.value ?? ref, ...extra };
+    const evt = { type: "hit", target: this, value, stopPropagation() {
+    } };
+    h.handler(evt);
+  }
+  /**
+   * Plays a standard effect on the group `ref` (`pulse`, `blink`, ...). Named `groupEffect` because `effect`
+   * plays an effect on the element itself.
+   *
+   * @param ref The group's id.
+   * @param name One of the six standard effects.
+   * @param opts `period` in milliseconds.
+   * @returns A function that stops the effect.
+   * @degrades Reported once; nothing plays.
+   */
+  groupEffect(ref, name, opts = {}) {
+    if (!this.native) {
+      reportDegraded("feature", this.compiled ? "art effects" : "art", "not_implemented");
+      return () => void 0;
+    }
+    let id = null;
+    let stopped = false;
+    this._art(() => {
+      if (!stopped) id = abi.art.effect(this.id, ref, name, { ...opts });
+    });
+    return () => {
+      stopped = true;
+      if (id !== null) abi.art.stop(id);
+    };
+  }
+  /**
+   * Sets one of a compiled drawing's own states: all its changes at once, over what `part` set, in the order
+   * states were set.
+   *
+   * @param name The state.
+   * @param on False clears it instead.
+   * @returns This element.
+   * @degrades Reported once on a drawing that is not compiled art the host can describe.
+   */
+  setState(name, on = true) {
+    const info = this._doc?.info;
+    if (!info) {
+      reportDegraded("feature", "art states", "not_implemented");
+      return this;
+    }
+    const i = this._artStates.indexOf(name);
+    if (on === false) {
+      if (i < 0) return this;
+      this._artStates.splice(i, 1);
+    } else {
+      if (i >= 0) return this;
+      if (!info.states?.includes(name)) abi.log("warn", `cairn: the drawing has no state ${name}`);
+      this._artStates.push(name);
+    }
+    this._redraw();
+    return this;
+  }
+  /** Clears a state. */
+  clearState(name) {
+    return this.setState(name, false);
+  }
+  /** The states that are set, in the order they were set. */
+  states() {
+    return [...this._artStates];
+  }
+  /**
+   * Runs one of a compiled drawing's own animations from its start; the host runs it. One that does not repeat
+   * stays on its last key until `stop`.
+   *
+   * @param id The animation.
+   * @returns A function that stops it.
+   * @degrades Reported once where the host cannot animate.
+   */
+  play(id) {
+    const stop2 = () => {
+      this.stop(id);
+    };
+    const info = this._doc?.info;
+    if (!info) {
+      reportDegraded("feature", "art animation", "not_implemented");
+      return stop2;
+    }
+    if (!info.animations?.some((a) => a.id === id)) {
+      abi.log("warn", `cairn: the drawing has no animation ${id}`);
+      return stop2;
+    }
+    this._playing = [...this._playing.filter((p) => p.id !== id), { id, play: ++this._runs }];
+    this._redraw();
+    return stop2;
+  }
+  /**
+   * Stops an animation, or with no `id` all of them; what it moved goes back to what it was.
+   * @param id The animation.
+   * @returns This element.
+   */
+  stop(id) {
+    const left = id === void 0 ? [] : this._playing.filter((p) => p.id !== id);
+    if (left.length !== this._playing.length) {
+      this._playing = left;
+      this._redraw();
+    }
+    return this;
+  }
+  /** Adds the drawing to a container. */
+  show(target) {
+    target.add(this);
+    return this;
+  }
+  /** With a child, removes that child; with none, removes the drawing itself. */
+  remove(child) {
+    if (child === void 0) {
+      this.dispose();
+      return this;
+    }
+    return super.remove(child);
+  }
+};
+function load(source, opts = {}) {
+  const { read, ...props } = opts;
+  let text = typeof source === "string" ? source : JSON.stringify(source);
+  const isPath = !/^\s*\{/.test(text);
+  if (isPath && nativeArt()) return new ArtElement({ ...props, src: text });
+  if (!abi.mudart) {
+    reportDegraded("feature", "art", "not_implemented");
+    return new ArtElement(props);
+  }
+  let doc;
+  try {
+    if (isPath && read) text = read(text);
+    doc = readArt(text);
+  } catch (e) {
+    throw new CairnError("BAD_ART", String(e?.message ?? e));
+  }
+  return new ArtElement({ ...props, doc });
+}
+function show(source, target, opts = {}) {
+  return (source instanceof ArtElement ? source : load(source, opts)).show(target);
+}
+var mudart = { load, show };
+
 // src/xml.ts
 var MAX_XML_CHARS = 2 * 1024 * 1024;
 var MAX_XML_DEPTH = 64;
@@ -2105,14 +2456,14 @@ for (let c = 0; c < 128; c++) NAME_CHAR[c] = NAME_START[c];
 for (let c = 48; c <= 57; c++) NAME_CHAR[c] = 1;
 NAME_CHAR[45] = NAME_CHAR[46] = 1;
 var isSpace = (c) => c === 32 || c === 9 || c === 10 || c === 13;
-function decode(text, raw8, pos) {
+function decode(text, raw2, pos) {
   let out = "";
   let from2 = 0;
-  for (let i = raw8.indexOf("&"); i !== -1; i = raw8.indexOf("&", from2)) {
-    out += raw8.slice(from2, i);
-    const semi = raw8.indexOf(";", i + 1);
+  for (let i = raw2.indexOf("&"); i !== -1; i = raw2.indexOf("&", from2)) {
+    out += raw2.slice(from2, i);
+    const semi = raw2.indexOf(";", i + 1);
     if (semi === -1) fail(text, pos + i, "an entity has no ';'");
-    const name = raw8.slice(i + 1, semi);
+    const name = raw2.slice(i + 1, semi);
     if (name === "lt") out += "<";
     else if (name === "gt") out += ">";
     else if (name === "amp") out += "&";
@@ -2137,7 +2488,7 @@ function decode(text, raw8, pos) {
     } else fail(text, pos + i, `unknown entity &${name};`);
     from2 = semi + 1;
   }
-  out += from2 === 0 ? raw8 : raw8.slice(from2);
+  out += from2 === 0 ? raw2 : raw2.slice(from2);
   return norm(out);
 }
 function norm(s) {
@@ -2500,8 +2851,8 @@ function walkArgs(v) {
   }
   return v;
 }
-function compileArgs(raw8) {
-  const t = trim(raw8);
+function compileArgs(raw2) {
+  const t = trim(raw2);
   if (t === "") return void 0;
   const whole = parseValue(t);
   if (typeof whole !== "string" && (whole.fn !== void 0 || whole.bind && !whole.filters)) return whole;
@@ -2557,8 +2908,8 @@ function action(e) {
   if (set !== "") a.set = set;
   const to = attr(e, "to");
   if (to !== "") a.to = parseValue(to);
-  const show = attr(e, "show");
-  if (show !== "") a.show = parseValue(show);
+  const show2 = attr(e, "show");
+  if (show2 !== "") a.show = parseValue(show2);
   const emit = attr(e, "emit");
   if (emit !== "") a.emit = emit;
   return a;
@@ -2571,16 +2922,16 @@ function node(e, depth, key) {
   if (id !== "") c.id = id;
   const anchor = attr(e, "anchor");
   if (anchor !== "") c.anchor = anchor;
-  const raw8 = {};
+  const raw2 = {};
   let nraw = 0;
   for (const a of e.attrs) {
     if (a[0] === "id" || a[0] === "anchor") continue;
-    if (!(a[0] in raw8)) nraw++;
-    raw8[a[0]] = a[1];
+    if (!(a[0] in raw2)) nraw++;
+    raw2[a[0]] = a[1];
   }
   if (nraw > 0) {
     const props = {};
-    for (const k of Object.keys(raw8)) props[k] = parseValue(raw8[k]);
+    for (const k of Object.keys(raw2)) props[k] = parseValue(raw2[k]);
     c.props = props;
   }
   const cols = [];
@@ -2860,9 +3211,9 @@ function applyFilter(f, v, present) {
 }
 function render(v, read) {
   const one = (b) => {
-    const raw8 = read(b.bind.pkg, b.bind.path);
-    const present = raw8 !== void 0;
-    let s = present ? valueText(raw8) : "";
+    const raw2 = read(b.bind.pkg, b.bind.path);
+    const present = raw2 !== void 0;
+    let s = present ? valueText(raw2) : "";
     for (const f of b.filters || []) s = applyFilter(f, s, present);
     return s;
   };
@@ -2873,13 +3224,13 @@ var quote = (s) => "'" + s.replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
 function nativeExpr(v, funcs, source) {
   const has = (f) => funcs.indexOf(f) >= 0;
   const vars = {};
-  const names = /* @__PURE__ */ new Map();
+  const names2 = /* @__PURE__ */ new Map();
   const nameOf = (pkg, path) => {
     const src = source(pkg, path);
-    let n = names.get(src);
+    let n = names2.get(src);
     if (!n) {
-      n = "v" + (names.size + 1);
-      names.set(src, n);
+      n = "v" + (names2.size + 1);
+      names2.set(src, n);
       vars[n] = src;
     }
     return n;
@@ -2935,7 +3286,7 @@ function nativeExpr(v, funcs, source) {
 // src/layout.ts
 var isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 var isBound = (v) => isObj(v);
-var clone = (v) => v === void 0 ? v : JSON.parse(JSON.stringify(v));
+var clone2 = (v) => v === void 0 ? v : JSON.parse(JSON.stringify(v));
 function lookup(doc, path) {
   if (path === "" || path === void 0) return doc;
   let cur = doc;
@@ -2987,7 +3338,7 @@ function scheduleRefreshAll() {
   });
 }
 function publish(pkg, doc) {
-  const copy = clone(doc);
+  const copy = clone2(doc);
   localDocs[pkg] = copy;
   data.set(pkg, copy);
   for (const l of live) l._local.add(pkg);
@@ -3088,144 +3439,6 @@ function palette(spec, tokens = {}) {
   return new Palette(spec, tokens);
 }
 var PART_ATTRS = ["fill", "stroke", "opacity", "text", "x", "y", "rotate", "scale", "visible", "width", "height"];
-var ArtElement = class extends Container {
-  /**
-   * @param props `src` (the drawing's path in the package), `alt`, and layout hints.
-   */
-  constructor(props = {}) {
-    const native = abi.art.available;
-    const { src, ...rest } = props;
-    super("art", native ? "art" : "stack", native && src !== void 0 ? { ...rest, src } : rest);
-    /** True when the host draws the art itself. */
-    __publicField(this, "native");
-    __publicField(this, "_parts", {});
-    __publicField(this, "_hits", /* @__PURE__ */ new Map());
-    __publicField(this, "_deferred", []);
-    __publicField(this, "_pendingParts", /* @__PURE__ */ new Set());
-    this.native = native;
-    if (!native) this._layout.dir = "col";
-    this.on("hit", (e) => {
-      const v = e.value || {};
-      const h = this._hits.get(v.ref);
-      if (h) h.handler(e);
-    });
-  }
-  /** Runs a host art call once the element is mounted, in the microtask after the patches that mount it. */
-  _art(fn) {
-    if (!this.native) return;
-    if (this._tree) queueMicrotask(fn);
-    else this._deferred.push(fn);
-  }
-  _mount(tree) {
-    super._mount(tree);
-    const refs = [...this._pendingParts];
-    this._pendingParts.clear();
-    const todo = this._deferred.splice(0);
-    if (refs.length || todo.length) {
-      queueMicrotask(() => {
-        for (const ref of refs) abi.art.part(this.id, ref, clone(this._parts[ref]));
-        todo.forEach((f) => f());
-      });
-    }
-  }
-  /**
-   * Sets attributes of the named group `ref`: `fill`, `stroke`, `opacity`, `text`, `x`, `y`, `rotate`, `scale`,
-   * `visible`, `width`, `height`. The call is remembered, so a part set before the element is mounted is applied
-   * at mount.
-   *
-   * @param ref The group's id in the drawing.
-   * @param attrs The attributes to set.
-   * @returns This element.
-   * @degrades Kept and reported once; nothing is drawn.
-   */
-  part(ref, attrs) {
-    const merged = { ...this._parts[ref] || {}, ...attrs };
-    this._parts[ref] = merged;
-    if (!this.native) reportDegraded("feature", "art", "not_implemented");
-    else if (this._tree) queueMicrotask(() => abi.art.part(this.id, ref, clone(attrs)));
-    else this._pendingParts.add(ref);
-    return this;
-  }
-  /** The attributes set on a group so far (what `part` remembered). */
-  parts(ref) {
-    return ref === void 0 ? clone(this._parts) : clone(this._parts[ref]);
-  }
-  /**
-   * Repeats the group `ref` once per row (the group is the template; it is not drawn itself). Each row
-   * carries its key, its value, the attributes of its clone (`self`), attributes of groups inside the clone
-   * (`parts`), and whether a click on it raises a `hit` event.
-   *
-   * @param ref The template group's id.
-   * @param rows `[{key, value, self, parts: [{ref, attrs}], clickable}]`.
-   * @returns This element.
-   * @degrades Reported once; nothing is drawn.
-   */
-  repeat(ref, rows2) {
-    if (!this.native) reportDegraded("feature", "art", "not_implemented");
-    else this._art(() => abi.art.repeat(this.id, ref, clone(rows2)));
-    return this;
-  }
-  /**
-   * Makes the group `ref` a clickable region with hover feedback and keyboard operation. The handler gets
-   * the `hit` event: `value` is `{ref, key, value, x, y}` with the click's position in the drawing's units.
-   * A second call for the same `ref` replaces the first.
-   *
-   * @param ref The group's id.
-   * @param opts `hoverFill`, `downScale`, `name` (the accessible name), `key` (the keyboard letter), `value`
-   *   (the key the hit raises).
-   * @param handler Called on a hit.
-   * @returns A function that removes the region.
-   * @degrades The handler is kept, `fire` can run it, and `hit` is reported once as not implemented.
-   */
-  hit(ref, opts = {}, handler = () => void 0) {
-    this._hits.set(ref, { opts, handler });
-    if (!this.native) reportDegraded("feature", "hit", "not_implemented");
-    else this._art(() => abi.art.hit(this.id, ref, { ...opts }, dispatcher()));
-    return () => {
-      this._hits.delete(ref);
-    };
-  }
-  /**
-   * Runs a hit region's handler as if it was clicked: the way a script (or a keyboard fallback on a host
-   * without art) operates a region.
-   *
-   * @param ref The group's id.
-   * @param extra Extra fields of the event value, such as `x` and `y`.
-   */
-  fire(ref, extra = {}) {
-    const h = this._hits.get(ref);
-    if (!h) return;
-    const value = { ref, key: h.opts.value ?? ref, ...extra };
-    const evt = { type: "hit", target: this, value, stopPropagation() {
-    } };
-    h.handler(evt);
-  }
-  /**
-   * Plays a standard effect on the group `ref` (`pulse`, `blink`, ...). Named `groupEffect` because `effect`
-   * plays an effect on the element itself.
-   *
-   * @param ref The group's id.
-   * @param name One of the six standard effects.
-   * @param opts `period` in milliseconds.
-   * @returns A function that stops the effect.
-   * @degrades Reported once; nothing plays.
-   */
-  groupEffect(ref, name, opts = {}) {
-    if (!this.native) {
-      reportDegraded("feature", "art", "not_implemented");
-      return () => void 0;
-    }
-    let id = null;
-    let stopped = false;
-    this._art(() => {
-      if (!stopped) id = abi.art.effect(this.id, ref, name, { ...opts });
-    });
-    return () => {
-      stopped = true;
-      if (id !== null) abi.art.stop(id);
-    };
-  }
-};
 function art(props = {}) {
   return new ArtElement(props);
 }
@@ -3311,6 +3524,97 @@ function coerce(prop, v) {
   if (BOOL_PROPS.has(prop) && (v === "true" || v === "false")) return v === "true";
   return v;
 }
+var names = (s) => new Set(s.split(" ").filter(Boolean));
+var LABEL = "text image align hover click";
+var GAUGE = "value max text orientation vertical gradient fill";
+var ROWS = "rows items columns selectable sort";
+var CONSOLE = "lines wrap max font follow scrollback";
+var TAKES = {
+  label: names(LABEL),
+  button: names("text enabled hold_ms key state"),
+  gauge: names(GAUGE),
+  bar: names(GAUGE + " min"),
+  list: names(ROWS),
+  table: names(ROWS),
+  tree: names("nodes items expanded"),
+  input: names("value placeholder secret"),
+  console: names(CONSOLE),
+  log: names(CONSOLE),
+  textport: names(CONSOLE),
+  editor: names("value lang language readonly wrap tabsize"),
+  image: names("src alt fit animate"),
+  vbox: names(""),
+  hbox: names(""),
+  stack: names(""),
+  grid: names(""),
+  tabs: names("selected"),
+  graph: names("samples min max"),
+  slider: names("value min max step"),
+  toggle: names("text value enabled"),
+  joystick: names(""),
+  lights: names("names")
+};
+var BINDABLE = {
+  graph: names(LABEL),
+  joystick: names(LABEL),
+  lights: names(LABEL),
+  slider: names(""),
+  toggle: names("text enabled")
+};
+var ANY = names("label tone tip live a11y visible");
+var KEPT = names("id layout role");
+function degradedProp(widget, w, prop, how) {
+  if (!abi.strictProps) return;
+  reportDegraded("feature", `${widget} ${prop}`, "not_implemented");
+  abi.log("warn", `cairn.layout: ${widget} is drawn as a ${w}, which has no ${prop}: ${how}`);
+}
+function standIn(n, def, w, props, binds, follows) {
+  const raw2 = n.props || {};
+  const defaults = /* @__PURE__ */ new Set();
+  for (const p of def?.props || []) {
+    if (p.default !== void 0 && raw2[p.name] === void 0) {
+      defaults.add(p.name);
+      props[p.name] = coerce(p.name, String(p.default));
+    }
+  }
+  if ((w === "label" || w === "button") && raw2.text === void 0) {
+    let from2;
+    if (raw2.value !== void 0) from2 = "value";
+    else if (raw2.label !== void 0) from2 = "label";
+    else if (!defaults.has("text")) from2 = defaults.has("value") ? "value" : defaults.has("label") ? "label" : void 0;
+    if (from2) {
+      if (props[from2] !== void 0) props.text = props[from2];
+      if (from2 === "value") {
+        delete props.value;
+        if (raw2.value !== void 0) degradedProp(n.w, w, from2, "shown as its text");
+      }
+      for (const list of [binds, follows]) {
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i][0] !== from2) continue;
+          if (from2 === "value") list[i] = ["text", list[i][1]];
+          else list.push(["text", list[i][1]]);
+        }
+      }
+    }
+  }
+  const takes = TAKES[w];
+  if (!takes || !abi.strictProps) return [binds, follows];
+  const gone = /* @__PURE__ */ new Set();
+  for (const k of Object.keys(props).sort()) {
+    if (KEPT.has(k) || ANY.has(k) || takes.has(k)) continue;
+    delete props[k];
+    if (!defaults.has(k)) gone.add(k);
+  }
+  const bindable = BINDABLE[w] || takes;
+  const fit = (list) => list.filter(([k]) => {
+    if (ANY.has(k) || bindable.has(k)) return true;
+    gone.add(k);
+    return false;
+  });
+  const kept = [fit(binds), fit(follows)];
+  for (const k of [...gone].sort()) degradedProp(n.w, w, k, "left out");
+  return kept;
+}
 function defaultSend(verb2, args) {
   const g = globalThis.gnext;
   if (g && typeof g.send === "function") g.send(verb2, args);
@@ -3338,6 +3642,8 @@ var Layout = class _Layout {
     __publicField(this, "_palette", null);
     __publicField(this, "_artEl", null);
     __publicField(this, "_instances", []);
+    __publicField(this, "_shows", []);
+    __publicField(this, "_artDocs", /* @__PURE__ */ new Map());
     __publicField(this, "_anims", /* @__PURE__ */ new Map());
     __publicField(this, "_slots", []);
     __publicField(this, "_children", /* @__PURE__ */ new Map());
@@ -3369,7 +3675,7 @@ var Layout = class _Layout {
     screen.root = screen.root || [];
     const rootId = `${spec.id}`;
     if (spec.art) {
-      const a = new ArtElement({ id: rootId, src: spec.art, alt: spec.id });
+      const a = new ArtElement({ id: rootId, src: spec.art, alt: spec.id, read: opts.read });
       this._artEl = a;
       this.root = a;
       for (let i = 0; i < screen.root.length; i++) {
@@ -3395,7 +3701,11 @@ var Layout = class _Layout {
     if (this._local.has(pkg) || pkg in localDocs) return localDocs[pkg];
     if (this._opts.data) return this._opts.data(pkg);
     const g = globalThis.gnext;
-    return g && typeof g.data === "function" ? g.data(pkg) : void 0;
+    try {
+      return g && typeof g.data === "function" ? g.data(pkg) : void 0;
+    } catch {
+      return void 0;
+    }
   }
   /**
    * The snapshot a function receives: `data[pkg]` is the current document of any package, local or wire. The
@@ -3448,12 +3758,12 @@ var Layout = class _Layout {
     const id = this._nid(n, path);
     const props = { id };
     const layout2 = {};
-    const binds = [];
-    const follows = [];
-    const raw8 = n.props || {};
+    let binds = [];
+    let follows = [];
+    const raw2 = n.props || {};
     let fallback = [];
-    for (const k of Object.keys(raw8)) {
-      const v = raw8[k];
+    for (const k of Object.keys(raw2)) {
+      const v = raw2[k];
       if (k === "fallback") {
         if (typeof v === "string") fallback = v.split(/\s+/).filter(Boolean);
         continue;
@@ -3485,16 +3795,13 @@ var Layout = class _Layout {
           props[k] = val2;
       }
     }
-    for (const [k, v] of binds) {
-      if (k === "show-if") continue;
-    }
-    if (typeof raw8["show-if"] === "string") {
+    if (typeof raw2["show-if"] === "string") {
       const idx = binds.findIndex(([k]) => k === "visible");
       if (idx >= 0) binds.splice(idx, 1);
-      if (!truthy(raw8["show-if"])) props.visible = false;
+      if (!truthy(raw2["show-if"])) props.visible = false;
     }
-    if (isBound(raw8["show-if"])) {
-      const v = raw8["show-if"];
+    if (isBound(raw2["show-if"])) {
+      const v = raw2["show-if"];
       if (v.bind || v.tpl || v.fn !== void 0) binds.push(["visible", v]);
     }
     if (n.anchor) layout2.anchor = n.anchor;
@@ -3504,29 +3811,45 @@ var Layout = class _Layout {
     const def = defs.get(n.w);
     let el = null;
     let kids = [];
-    if (def && abi.art.available) {
-      el = this._buildDefInstance(def, n, { id, ...props.layout ? { layout: props.layout } : {}, ...props.visible === false ? { visible: false } : {} }, id);
+    let doc;
+    if (def && !nativeArt()) {
+      if (!this._artDocs.has(def.art)) this._artDocs.set(def.art, compiledArt(def.art, this._opts.read));
+      doc = this._artDocs.get(def.art);
+    }
+    if (def && (nativeArt() || doc)) {
+      el = this._buildDefInstance(def, n, { id, ...props.layout ? { layout: props.layout } : {}, ...props.visible === false ? { visible: false } : {} }, doc);
       for (let i = binds.length - 1; i >= 0; i--) if (binds[i][0] !== "visible") binds.splice(i, 1);
       follows.length = 0;
     } else {
-      const names = def ? fallbackNames(def.fallback) : [n.w, ...fallback];
+      const names2 = def ? fallbackNames(def.fallback) : [n.w, ...fallback];
       if (def) reportDegraded("widget", def.id, "unsupported_widget");
-      const w = names.find((x) => MAKERS[x]);
+      const w = names2.find((x) => MAKERS[x]);
       if (!w) {
         reportDegraded("widget", n.w, "unsupported_widget");
-        const text = typeof raw8.label === "string" ? raw8.label : typeof raw8.text === "string" ? raw8.text : n.w;
-        el = MAKERS.label({ id, text }, []);
+        const own = { id };
+        for (const p of def?.props || []) if ((p.name === "text" || p.name === "label") && p.default !== void 0) own.text ?? (own.text = p.default);
+        if (typeof raw2.label === "string") own.text = raw2.label;
+        else if (typeof raw2.text === "string") own.text = raw2.text;
+        [binds, follows] = standIn(n, void 0, "label", own, binds, follows);
+        own.text ?? (own.text = n.w);
+        el = MAKERS.label(own, []);
       } else {
         if (w !== n.w && !def) reportDegraded("widget", n.w, "unsupported_widget");
         if (w === "vbox" || w === "hbox" || w === "stack" || w === "grid" || w === "tabs" || w === "frame") {
           const d = w === "hbox" ? "row" : "col";
           kids = (n.children || []).map((c, i) => this._build(c, `${path}.${i}`, d, onArt)).filter(Boolean);
         }
+        if (def || w !== n.w) [binds, follows] = standIn(n, def, w, props, binds, follows);
         el = MAKERS[w](props, kids);
         if (w === "slot") this._slots.push(el);
       }
     }
     if (!el) return null;
+    const showIf = raw2["show-if"];
+    if (abi.strictProps && isBound(showIf)) {
+      binds = binds.filter(([k]) => k !== "show-if" && k !== "visible");
+      this._shows.push({ el, when: showIf });
+    }
     this._byId.set(id, el);
     for (const [k, v] of binds) this._bindProp(el, id, k, v);
     for (const [k, t] of follows) this._followToken(el, k, t);
@@ -3618,10 +3941,10 @@ var Layout = class _Layout {
     void a;
   }
   // --- widget definitions ---
-  _buildDefInstance(def, n, props, id) {
+  _buildDefInstance(def, n, props, doc) {
     const { src: _s, ...rest } = props;
     void _s;
-    const el = new ArtElement({ ...rest, src: def.art, alt: def.id });
+    const el = new ArtElement({ ...rest, src: def.art, alt: def.id, doc });
     const inst = new DefInstance(this, def, n, el);
     this._instances.push(inst);
     for (const h of def.hits || []) {
@@ -3634,7 +3957,6 @@ var Layout = class _Layout {
         }
       });
     }
-    void id;
     return el;
   }
   /** Raises an event on an element, as the host would; its actions and listeners run. @internal */
@@ -3750,6 +4072,12 @@ var Layout = class _Layout {
         data.set(fnPath(this.id, name), text);
       }
     }
+    for (const sh of this._shows) {
+      const on = truthy(this.resolve(sh.when));
+      if (sh.last === on) continue;
+      sh.last = on;
+      sh.el.set({ visible: on });
+    }
     for (const inst of this._instances) inst.update();
     this._runAnimations();
     for (const c of this._children.values()) c.refresh();
@@ -3773,8 +4101,8 @@ var Layout = class _Layout {
     for (const [key, an] of this._anims) {
       let on;
       if (an.whenIn && an.whenIn.length) {
-        const raw8 = this.resolve(an.when);
-        const text = raw8 === void 0 ? void 0 : valueText(raw8).toLowerCase();
+        const raw2 = this.resolve(an.when);
+        const text = raw2 === void 0 ? void 0 : valueText(raw2).toLowerCase();
         on = text !== void 0 && an.whenIn.some((w) => w.toLowerCase() === text);
       } else on = truthy(this.resolve(an.when));
       if (on && an.stop === null) {
@@ -3908,8 +4236,8 @@ var DefInstance = class {
   _props() {
     const out = {};
     for (const p of this.def.props || []) out[p.name] = p.default;
-    const raw8 = this.node.props || {};
-    for (const k of Object.keys(raw8)) out[k] = this.layout.resolve(raw8[k]);
+    const raw2 = this.node.props || {};
+    for (const k of Object.keys(raw2)) out[k] = this.layout.resolve(raw2[k]);
     return out;
   }
   _attrs(m, ctx) {
@@ -4003,7 +4331,7 @@ function renderTemplate(v, read) {
 function templateExpr(v, funcs = BASE_FUNCTIONS, source = (pkg, path) => `gmcp:${pkg}${path ? "." + path : ""}`) {
   return nativeExpr(v, funcs, source);
 }
-function load(compiled, opts = {}) {
+function load2(compiled, opts = {}) {
   return new Layout(compiled, opts);
 }
 function loadSource(src, opts = {}) {
@@ -4039,7 +4367,7 @@ function defineWidgets(src) {
   return ids;
 }
 var layout = {
-  load,
+  load: load2,
   loadSource,
   parseXML,
   parseXMLChunked,
@@ -4086,6 +4414,7 @@ var api = {
   CairnUnsupported,
   features,
   layout,
+  mudart,
   xml,
   wm,
   Stack,
@@ -4182,6 +4511,7 @@ export {
   flush,
   from,
   layout,
+  mudart,
   parallel,
   reducedMotion,
   requiresEngine,

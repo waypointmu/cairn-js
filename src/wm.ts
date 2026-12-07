@@ -2,7 +2,7 @@
 // wm: The WindowManager, one per world, and the shared wm instance.
 
 import { abi } from "./host";
-import { Handler, Off, UIEvent, flush, hooks, raw, registry } from "./core";
+import { Handler, Off, UIEvent, flush, hooks, registry } from "./core";
 import { Child, Element } from "./element";
 import { Screen } from "./screen";
 import { Theme } from "./theme";

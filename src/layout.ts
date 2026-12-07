@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // layout: Builds complete GMCP+ layouts from the compiled form, and the builder calls they are made of:
-// local data, palettes, art with parts and hit regions, package-drawn widgets, slots and actions.
+// local data, palettes, art with parts and hit regions, package-drawn widgets, slots and actions. The art
+// element itself is in mudart.ts.
 
 import { Frame, Grid, Stack, Tabs } from "./containers";
-import { Handler, UIEvent, dispatchEvent, dispatcher } from "./core";
+import { Handler, UIEvent, dispatchEvent } from "./core";
 import { Computed, data as dataApi } from "./data";
 import { Container, Element } from "./element";
 import { CairnError } from "./errors";
+import { ArtDoc, ArtElement, ArtRead, compiledArt, nativeArt } from "./mudart";
 import { abi } from "./host";
 import { reportDegraded } from "./report";
 import {
@@ -303,163 +305,10 @@ export function palette(spec: NonNullable<CLayout["palettes"]>, tokens: Record<s
 // ---------------------------------------------------------------------------------------------
 // Art, parts and hit regions (amendments A4, A5, A7).
 
+export { ArtElement };
+
 /** The attributes a part takes (version 1). */
 export const PART_ATTRS = ["fill", "stroke", "opacity", "text", "x", "y", "rotate", "scale", "visible", "width", "height"];
-
-/**
- * An SVG drawing, a container: its children are placed on the drawing's named groups (a child with an
- * `anchor` takes that group's bounds). On a host that draws art (`abi.art.available`) its groups can be
- * recoloured with `part`, repeated with `repeat`, made clickable with `hit` and animated with `effect`.
- * On a host without art it degrades: it is a plain stack, the drawing is not shown, and each part, hit and
- * effect is kept and reported once (`feature art`, reason `not_implemented`).
- */
-export class ArtElement extends Container {
-  /** True when the host draws the art itself. */
-  readonly native: boolean;
-  private _parts: Record<string, Record<string, any>> = {};
-  private _hits = new Map<string, { opts: any; handler: Handler }>();
-  private _deferred: (() => void)[] = [];
-  private _pendingParts = new Set<string>();
-
-  /**
-   * @param props `src` (the drawing's path in the package), `alt`, and layout hints.
-   */
-  constructor(props: Record<string, any> = {}) {
-    const native = abi.art.available;
-    const { src, ...rest } = props;
-    super("art", native ? "art" : "stack", native && src !== undefined ? { ...rest, src } : rest);
-    this.native = native;
-    if (!native) (this as any)._layout.dir = "col";
-    this.on("hit", (e: UIEvent) => {
-      const v = (e.value || {}) as any;
-      const h = this._hits.get(v.ref);
-      if (h) h.handler(e);
-    });
-  }
-
-  /** Runs a host art call once the element is mounted, in the microtask after the patches that mount it. */
-  private _art(fn: () => void): void {
-    if (!this.native) return;
-    if (this._tree) queueMicrotask(fn);
-    else this._deferred.push(fn);
-  }
-
-  _mount(tree: string): void {
-    super._mount(tree);
-    // At mount: every part set so far, merged per group, then the other calls in the order they were made.
-    const refs = [...this._pendingParts];
-    this._pendingParts.clear();
-    const todo = this._deferred.splice(0);
-    if (refs.length || todo.length) {
-      queueMicrotask(() => {
-        for (const ref of refs) abi.art.part(this.id, ref, clone(this._parts[ref]));
-        todo.forEach((f) => f());
-      });
-    }
-  }
-
-  /**
-   * Sets attributes of the named group `ref`: `fill`, `stroke`, `opacity`, `text`, `x`, `y`, `rotate`, `scale`,
-   * `visible`, `width`, `height`. The call is remembered, so a part set before the element is mounted is applied
-   * at mount.
-   *
-   * @param ref The group's id in the drawing.
-   * @param attrs The attributes to set.
-   * @returns This element.
-   * @degrades Kept and reported once; nothing is drawn.
-   */
-  part(ref: string, attrs: Record<string, any>): this {
-    const merged = { ...(this._parts[ref] || {}), ...attrs };
-    this._parts[ref] = merged;
-    if (!this.native) reportDegraded("feature", "art", "not_implemented");
-    else if (this._tree) queueMicrotask(() => abi.art.part(this.id, ref, clone(attrs)));
-    else this._pendingParts.add(ref);
-    return this;
-  }
-
-  /** The attributes set on a group so far (what `part` remembered). */
-  parts(ref?: string): any {
-    return ref === undefined ? clone(this._parts) : clone(this._parts[ref]);
-  }
-
-  /**
-   * Repeats the group `ref` once per row (the group is the template; it is not drawn itself). Each row
-   * carries its key, its value, the attributes of its clone (`self`), attributes of groups inside the clone
-   * (`parts`), and whether a click on it raises a `hit` event.
-   *
-   * @param ref The template group's id.
-   * @param rows `[{key, value, self, parts: [{ref, attrs}], clickable}]`.
-   * @returns This element.
-   * @degrades Reported once; nothing is drawn.
-   */
-  repeat(ref: string, rows: { key: string; value?: any; self?: Record<string, any>; parts?: { ref: string; attrs: Record<string, any> }[]; clickable?: boolean }[]): this {
-    if (!this.native) reportDegraded("feature", "art", "not_implemented");
-    else this._art(() => abi.art.repeat(this.id, ref, clone(rows)));
-    return this;
-  }
-
-  /**
-   * Makes the group `ref` a clickable region with hover feedback and keyboard operation. The handler gets
-   * the `hit` event: `value` is `{ref, key, value, x, y}` with the click's position in the drawing's units.
-   * A second call for the same `ref` replaces the first.
-   *
-   * @param ref The group's id.
-   * @param opts `hoverFill`, `downScale`, `name` (the accessible name), `key` (the keyboard letter), `value`
-   *   (the key the hit raises).
-   * @param handler Called on a hit.
-   * @returns A function that removes the region.
-   * @degrades The handler is kept, `fire` can run it, and `hit` is reported once as not implemented.
-   */
-  hit(ref: string, opts: { hoverFill?: string; downScale?: string; name?: string; key?: string; value?: string } = {}, handler: Handler = () => undefined): () => void {
-    this._hits.set(ref, { opts, handler });
-    if (!this.native) reportDegraded("feature", "hit", "not_implemented");
-    else this._art(() => abi.art.hit(this.id, ref, { ...opts }, dispatcher()));
-    return () => {
-      this._hits.delete(ref);
-    };
-  }
-
-  /**
-   * Runs a hit region's handler as if it was clicked: the way a script (or a keyboard fallback on a host
-   * without art) operates a region.
-   *
-   * @param ref The group's id.
-   * @param extra Extra fields of the event value, such as `x` and `y`.
-   */
-  fire(ref: string, extra: Record<string, any> = {}): void {
-    const h = this._hits.get(ref);
-    if (!h) return;
-    const value = { ref, key: h.opts.value ?? ref, ...extra };
-    const evt: UIEvent = { type: "hit", target: this as any, value, stopPropagation() {} };
-    h.handler(evt);
-  }
-
-  /**
-   * Plays a standard effect on the group `ref` (`pulse`, `blink`, ...). Named `groupEffect` because `effect`
-   * plays an effect on the element itself.
-   *
-   * @param ref The group's id.
-   * @param name One of the six standard effects.
-   * @param opts `period` in milliseconds.
-   * @returns A function that stops the effect.
-   * @degrades Reported once; nothing plays.
-   */
-  groupEffect(ref: string, name: string, opts: { period?: number } = {}): () => void {
-    if (!this.native) {
-      reportDegraded("feature", "art", "not_implemented");
-      return () => undefined;
-    }
-    let id: any = null;
-    let stopped = false;
-    this._art(() => {
-      if (!stopped) id = abi.art.effect(this.id, ref, name, { ...opts });
-    });
-    return () => {
-      stopped = true;
-      if (id !== null) abi.art.stop(id);
-    };
-  }
-}
 
 /**
  * Makes an art element.
@@ -603,6 +452,88 @@ function coerce(prop: string, v: string): any {
   return v;
 }
 
+// A widget standing in for another is given what it can use. These are the props each maker takes and, where
+// that differs, those that can be bound on what it makes. A host with `abi.strictProps` refuses a whole window
+// for one prop a widget lacks, so there nothing else is passed on. A widget not listed gets everything.
+// The same tables as cairn-lua's layout.lua.
+const names = (s: string): Set<string> => new Set(s.split(" ").filter(Boolean));
+const LABEL = "text image align hover click";
+const GAUGE = "value max text orientation vertical gradient fill";
+const ROWS = "rows items columns selectable sort";
+const CONSOLE = "lines wrap max font follow scrollback";
+const TAKES: Record<string, Set<string>> = {
+  label: names(LABEL), button: names("text enabled hold_ms key state"), gauge: names(GAUGE), bar: names(GAUGE + " min"),
+  list: names(ROWS), table: names(ROWS), tree: names("nodes items expanded"), input: names("value placeholder secret"),
+  console: names(CONSOLE), log: names(CONSOLE), textport: names(CONSOLE), editor: names("value lang language readonly wrap tabsize"),
+  image: names("src alt fit animate"), vbox: names(""), hbox: names(""), stack: names(""), grid: names(""), tabs: names("selected"),
+  graph: names("samples min max"), slider: names("value min max step"), toggle: names("text value enabled"),
+  joystick: names(""), lights: names("names"),
+};
+const BINDABLE: Record<string, Set<string>> = {
+  graph: names(LABEL), joystick: names(LABEL), lights: names(LABEL), slider: names(""), toggle: names("text enabled"),
+};
+const ANY = names("label tone tip live a11y visible");
+const KEPT = names("id layout role");
+
+function degradedProp(widget: string, w: string, prop: string, how: string): void {
+  if (!(abi as any).strictProps) return;
+  reportDegraded("feature", `${widget} ${prop}`, "not_implemented");
+  abi.log("warn", `cairn.layout: ${widget} is drawn as a ${w}, which has no ${prop}: ${how}`);
+}
+
+/**
+ * Fits the props, bindings and followed tokens of node `n` to the widget `w` that stands in for it. `def` gives
+ * the defaults of a package-drawn widget's props. Changes `props`; returns the bindings and tokens to wire.
+ */
+function standIn(n: CNode, def: WidgetDef | undefined, w: string, props: Record<string, any>, binds: [string, CValue][], follows: [string, string][]): [[string, CValue][], [string, string][]] {
+  const raw: Record<string, any> = n.props || {};
+  const defaults = new Set<string>();
+  for (const p of def?.props || []) {
+    if (p.default !== undefined && raw[p.name] === undefined) {
+      defaults.add(p.name);
+      props[p.name] = coerce(p.name, String(p.default));
+    }
+  }
+  // A label or a button shows text: without one of its own it shows the value, else the label.
+  if ((w === "label" || w === "button") && raw.text === undefined) {
+    let from: string | undefined;
+    if (raw.value !== undefined) from = "value";
+    else if (raw.label !== undefined) from = "label";
+    else if (!defaults.has("text")) from = defaults.has("value") ? "value" : defaults.has("label") ? "label" : undefined;
+    if (from) {
+      if (props[from] !== undefined) props.text = props[from];
+      if (from === "value") {
+        delete props.value;
+        if (raw.value !== undefined) degradedProp(n.w, w, from, "shown as its text");
+      }
+      for (const list of [binds, follows] as [string, any][][]) {
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i][0] !== from) continue;
+          if (from === "value") list[i] = ["text", list[i][1]];
+          else list.push(["text", list[i][1]]);
+        }
+      }
+    }
+  }
+  const takes = TAKES[w];
+  if (!takes || !(abi as any).strictProps) return [binds, follows];
+  const gone = new Set<string>();
+  for (const k of Object.keys(props).sort()) {
+    if (KEPT.has(k) || ANY.has(k) || takes.has(k)) continue;
+    delete props[k];
+    if (!defaults.has(k)) gone.add(k);
+  }
+  const bindable = BINDABLE[w] || takes;
+  const fit = <T>(list: [string, T][]): [string, T][] => list.filter(([k]) => {
+    if (ANY.has(k) || bindable.has(k)) return true;
+    gone.add(k);
+    return false;
+  });
+  const kept: [[string, CValue][], [string, string][]] = [fit(binds), fit(follows)];
+  for (const k of [...gone].sort()) degradedProp(n.w, w, k, "left out");
+  return kept;
+}
+
 /**
  * What a layout needs from the script that loads it.
  *
@@ -612,6 +543,7 @@ function coerce(prop: string, v: string): any {
  * - `views`: the other layouts a `show` action or `Layout.show` can draw into a slot, by view name.
  * - `onShow(view)`: called when a view is shown.
  * - `themeState`: when true, a palette change also sets the host theme's named state of that name.
+ * - `read(path)`: reads the layout's art files (default: the host reads them by path).
  */
 export interface LayoutOptions {
   data?: (pkg: string) => any;
@@ -623,6 +555,8 @@ export interface LayoutOptions {
   reads?: string[];
   themeState?: boolean;
   recolour?: "full" | "edge" | "off";
+  /** Reads a file of the package, for compiled art; by default the host reads it by its path. */
+  read?: ArtRead;
   /** @internal */
   _inSlot?: boolean;
 }
@@ -657,6 +591,8 @@ export class Layout {
   private _palette: Palette | null = null;
   private _artEl: ArtElement | null = null;
   private _instances: DefInstance[] = [];
+  private _shows: { el: Element; when: CValue; last?: boolean }[] = [];
+  private _artDocs = new Map<string, ArtDoc | undefined>();
   private _anims = new Map<string, { when: CValue; whenIn?: string[]; effect: string; period?: number; target: string; stop: (() => void) | null }>();
   private _slots: Slot[] = [];
   private _children = new Map<string, Layout>();
@@ -691,7 +627,7 @@ export class Layout {
     screen.root = screen.root || []; // older compiled forms wrote an empty root as null
     const rootId = `${spec.id}`;
     if (spec.art) {
-      const a = new ArtElement({ id: rootId, src: spec.art, alt: spec.id });
+      const a = new ArtElement({ id: rootId, src: spec.art, alt: spec.id, read: opts.read });
       this._artEl = a;
       this.root = a;
       for (let i = 0; i < screen.root.length; i++) {
@@ -719,7 +655,12 @@ export class Layout {
     if (this._local.has(pkg) || pkg in localDocs) return localDocs[pkg];
     if (this._opts.data) return this._opts.data(pkg);
     const g = (globalThis as any).gnext;
-    return g && typeof g.data === "function" ? g.data(pkg) : undefined;
+    // The engine throws here when the world has no GNext: there is then no data, and the layout still loads.
+    try {
+      return g && typeof g.data === "function" ? g.data(pkg) : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -778,8 +719,8 @@ export class Layout {
     const id = this._nid(n, path);
     const props: Record<string, any> = { id };
     const layout: Record<string, any> = {};
-    const binds: [string, CValue][] = [];
-    const follows: [string, string][] = [];
+    let binds: [string, CValue][] = [];
+    let follows: [string, string][] = [];
     const raw = n.props || {};
     let fallback: string[] = [];
     for (const k of Object.keys(raw)) {
@@ -815,9 +756,6 @@ export class Layout {
           props[k] = val;
       }
     }
-    for (const [k, v] of binds) {
-      if (k === "show-if") continue;
-    }
     // `show-if` with a fixed value hides or shows the node outright.
     if (typeof raw["show-if"] === "string") {
       const idx = binds.findIndex(([k]) => k === "visible");
@@ -836,9 +774,14 @@ export class Layout {
     const def = defs.get(n.w);
     let el: Element | null = null;
     let kids: Element[] = [];
-    if (def && abi.art.available) {
+    let doc: ArtDoc | undefined;
+    if (def && !nativeArt()) {
+      if (!this._artDocs.has(def.art)) this._artDocs.set(def.art, compiledArt(def.art, this._opts.read));
+      doc = this._artDocs.get(def.art);
+    }
+    if (def && (nativeArt() || doc)) {
       // A package-drawn widget is an art element; its props are read by the layout (DefInstance), not sent to the host.
-      el = this._buildDefInstance(def, n, { id, ...(props.layout ? { layout: props.layout } : {}), ...(props.visible === false ? { visible: false } : {}) }, id);
+      el = this._buildDefInstance(def, n, { id, ...(props.layout ? { layout: props.layout } : {}), ...(props.visible === false ? { visible: false } : {}) }, doc);
       for (let i = binds.length - 1; i >= 0; i--) if (binds[i][0] !== "visible") binds.splice(i, 1);
       follows.length = 0;
     } else {
@@ -847,20 +790,32 @@ export class Layout {
       const w = names.find((x) => MAKERS[x]);
       if (!w) {
         reportDegraded("widget", n.w, "unsupported_widget");
-        const text = typeof raw.label === "string" ? raw.label : typeof raw.text === "string" ? raw.text : n.w;
-        el = MAKERS.label({ id, text }, []);
+        const own: Record<string, any> = { id };
+        for (const p of def?.props || []) if ((p.name === "text" || p.name === "label") && p.default !== undefined) own.text ??= p.default;
+        if (typeof raw.label === "string") own.text = raw.label;
+        else if (typeof raw.text === "string") own.text = raw.text;
+        [binds, follows] = standIn(n, undefined, "label", own, binds, follows);
+        own.text ??= n.w;
+        el = MAKERS.label(own, []);
       } else {
         if (w !== n.w && !def) reportDegraded("widget", n.w, "unsupported_widget");
         if (w === "vbox" || w === "hbox" || w === "stack" || w === "grid" || w === "tabs" || w === "frame") {
           const d = w === "hbox" ? "row" : "col";
           kids = (n.children || []).map((c, i) => this._build(c, `${path}.${i}`, d, onArt)).filter(Boolean) as Element[];
         }
+        if (def || w !== n.w) [binds, follows] = standIn(n, def, w, props, binds, follows);
         el = MAKERS[w](props, kids);
         if (w === "slot") this._slots.push(el as Slot);
       }
       // children of a node that is not a container are dropped (the compiler only nests containers).
     }
     if (!el) return null;
+    // WaypointMU has no property a bound `show-if` could bind: there `refresh` shows and hides the node.
+    const showIf = raw["show-if"];
+    if ((abi as any).strictProps && isBound(showIf)) {
+      binds = binds.filter(([k]) => k !== "show-if" && k !== "visible");
+      this._shows.push({ el, when: showIf });
+    }
     this._byId.set(id, el);
     for (const [k, v] of binds) this._bindProp(el, id, k, v);
     for (const [k, t] of follows) this._followToken(el, k, t);
@@ -962,10 +917,10 @@ export class Layout {
 
   // --- widget definitions ---
 
-  private _buildDefInstance(def: WidgetDef, n: CNode, props: Record<string, any>, id: string): Element {
+  private _buildDefInstance(def: WidgetDef, n: CNode, props: Record<string, any>, doc?: ArtDoc): Element {
     const { src: _s, ...rest } = props;
     void _s;
-    const el = new ArtElement({ ...rest, src: def.art, alt: def.id });
+    const el = new ArtElement({ ...rest, src: def.art, alt: def.id, doc });
     const inst = new DefInstance(this, def, n, el);
     this._instances.push(inst);
     for (const h of def.hits || []) {
@@ -978,7 +933,6 @@ export class Layout {
         }
       });
     }
-    void id;
     return el;
   }
 
@@ -1101,6 +1055,13 @@ export class Layout {
         this._fnLast.set(name, text);
         dataApi.set(fnPath(this.id, name), text);
       }
+    }
+    // 2c. bound show-if on a host that cannot bind visibility
+    for (const sh of this._shows) {
+      const on = truthy(this.resolve(sh.when));
+      if (sh.last === on) continue;
+      sh.last = on;
+      sh.el.set({ visible: on });
     }
     // 3. package-drawn widgets
     for (const inst of this._instances) inst.update();

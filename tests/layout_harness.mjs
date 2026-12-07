@@ -93,7 +93,8 @@ export async function runVector(v, bundle) {
     effect: (target, name, opts) => { put("anim.effect", { target, name, opts }); return "a" + ++anim; },
     stop: (id) => put("anim.stop", { id }),
   };
-  const raw = new Proxy(rawBase, { get: (t, k) => (k === "anim" && v.host?.anim ? rawAnim : k === "expr" && v.host?.expr ? { functions: v.host.expr } : t[k]) });
+  // a host without the canvas query and without a reader of compiled art
+  const raw = new Proxy(rawBase, { get: (t, k) => (k === "canvas" || k === "mudart" ? undefined : k === "anim" && v.host?.anim ? rawAnim : k === "expr" && v.host?.expr ? { functions: v.host.expr } : t[k]) });
   const ui = { _raw: raw, el: { bind() {}, set: (name, props) => put("el.set", { name, props }) } };
   if (v.host?.art) {
     ui.art = {

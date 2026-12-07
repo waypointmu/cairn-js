@@ -133,7 +133,7 @@ parent:
 
 ### `Element.set`
 
-Sets several properties in one patch.
+Sets several properties in one patch. (Typed `any` so a slider, joystick and lights can set a value.)
 
 
 ```ts

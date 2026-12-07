@@ -59,7 +59,7 @@ Rules checked: **88**. Conform: **56**. Degrade as specified: **6**. Divergent: 
 
 | # | Rule | Status | Evidence |
 |---|---|---|---|
-| 10.1 | A cairn version fixes the names, arguments and behaviour of its modules | conforms | `cairn.version` is `"0.2.0"` (`src/version.ts`, semver). Test: "cairn.version is semver". The cairn version changes with the library (docs/abi.md). |
+| 10.1 | A cairn version fixes the names, arguments and behaviour of its modules | conforms | `cairn.version` is `"0.9.1"` (`src/version.ts`, semver). Test: "cairn.version is semver". The cairn version changes with the library (docs/abi.md). |
 | 10.2 | Clients should use cairn | not applicable | A suggestion, not a requirement on the library. |
 | 10.3 | A port keeps the module names, arguments and behaviour of the interface version | conforms | `hosts/cairn.wpmu.js` is the only host file. The names of 3.2.4, and of `cairn.anim` in 3.2.17, all exist (test: "every cairn.anim name exists"). |
 | 10.4 | A port binds to the client's ABI and declares the ABI version it was built against | conforms | The library declares the ABI version it needs (`cairn.abi` and `abiVersion`, 18) and checks the host's `abi.version` at load, before any module calls the host (`src/version.ts`). A mismatch throws `CairnError` `ABI_MISMATCH` with reason `abi_mismatch`. The engine requirement is in `manifest.json` (`requires.engine`, `>=0.1.0-beta9`), which the host checks at load. Tests: "cairn.abi is the ABI version the library needs", "the bundle carries one ABI version line", and the load of a bundle with `version: 2`, which is refused. |
@@ -154,7 +154,7 @@ Rules checked: **88**. Conform: **56**. Degrade as specified: **6**. Divergent: 
 Each one needs host (Go) work or a spec decision. Where the library side is done, the entry says what the host still does.
 
 - **L1. Reporting (3.3.11). Done on the library side.** Degraded widgets and the animation fallback are reported through `abi.gmcp.supportReport` (10.8, 10.11, 17.35). The host forwards the report as `GNext.Support.Report`.
-- **L2. Versions. Done on the library side.** `cairn.version` `0.2.0`, `cairn.abi` 18, and the load-time `ABI_MISMATCH` check (10.1, 10.4). The engine requirement is in `manifest.json`; the host checks it at load. The rule is in docs/abi.md.
+- **L2. Versions. Done on the library side.** `cairn.version` `0.9.1`, `cairn.abi` 18, and the load-time `ABI_MISMATCH` check (10.1, 10.4). The engine requirement is in `manifest.json`; the host checks it at load. The rule is in docs/abi.md.
 - **L3. States. Done on the library side.** `el.state` exists. Down, focus and selected have no effect until the host applies them (17.3). Hover is emulated; the host draws states when `abi.el.setState` is present.
 - **L4. Triggers and change hooks. Library side done.** The library subscribes to `change`, `show` and `hide` when the host lists them (17.4, 17.6). Host work: the layout `on` triggers and `on-change` run in the host.
 - **L5. Reduced motion. Library side done.** `cairn.reducedMotion()` reads the host's info; when true, tweens and effects complete at once (17.27). Host work: the info field `reducedMotion`.
@@ -189,8 +189,8 @@ Added with `cairn.layout` (docs/layout.md). Rows marked **proposal** test gramma
 | 2.4 | `set {path, to}` sets client UI state | conforms | `cairn.layout.ui.set`; vector `table-select-placeholders` (data.set of `UI`). |
 | 2.5 | `sound {cue}` action | divergent | Not read: the compiler and the loader carry `cmd`, `set`, `show` and `emit` only. Left until the sound map lands in cairn. |
 | 2.6 | Every screen has exactly one textport | conforms | A `textport` widget is built as `Textport`. The `textport="none"` form (A6, **proposal**) is read into the compiled screen and enforced by `mount` (`TEXTPORT_REQUIRED`, `tests/layout.mjs`). |
-| 2.7 | A node with `anchor` takes the bounds of the art group | degrades | Sent as the layout hint `anchor` (**proposed ABI**); a host without `abi.art` draws the node in flow. |
-| 2.8 | `<svg-part ref fill>` recolours an art group | degrades | `ArtElement.part`; native with `abi.art`, kept and reported (`feature art`) without (vectors `palette-native-art`, `palette-degraded-art`). |
+| 2.7 | A node with `anchor` takes the bounds of the art group | degrades | Sent as the layout hint `anchor`. Conforms on a drawn canvas (compiled art, the frame's `boxes`; `tests/mudart.mjs`); a host that draws no art draws the node in flow. |
+| 2.8 | `<svg-part ref fill>` recolours an art group | degrades | `ArtElement.part`; native with `abi.art`; drawn from the `.mudart` on a canvas host (`tests/mudart.mjs`); else kept and reported (`feature art`) (vectors `palette-native-art`, `palette-degraded-art`). |
 | 2.9 | `<animate>` plays a standard effect while its condition holds | conforms | `cairn.anim.effect` on a node, `groupEffect` on an art group (vectors `animate-when`, `animate-art-group`). |
 | 2.10 | A widget the client does not draw falls back (3.2.5) | conforms | `fallback` names, then a label; reported once (vector `fallback-widgets`). |
 | 6.1 | `show-if` shows a node while the bound value is true | conforms | `visible` bound natively; vector `show-if-published-view`. |

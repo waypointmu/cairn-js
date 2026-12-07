@@ -2,7 +2,7 @@
 // data: Computed values, verbs and package data bindings.
 
 import { abi } from "./host";
-import { flush, raw } from "./core";
+import { flush } from "./core";
 
 // ---------------------------------------------------------------------------------------------
 // Data, computed values and verbs.

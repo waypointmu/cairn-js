@@ -207,6 +207,12 @@ is the same as `art.hit`. A layout with `<art>` makes its root an `ArtElement`; 
 re-set when the palette changes), `hits` become `hit` calls whose actions run with `{key: value ?? ref, id: ref, x, y}`,
 `animate` entries play `cairn.anim.effect` on a node with that id, else `groupEffect` on the art group, while `when` is true.
 
+**Compiled art.** Without `abi.art`, a host that has `abi.canvas` and `abi.mudart` (WaypointMU's graphical client)
+draws the `.mudart` the layout or definition names: the element is a `canvas` node, parts, rows and hits go into the
+host's reader, and children with an `anchor` sit on that layer's box. An `.svg` name means the `.mudart` beside it.
+`opts.read(path)` reads the file for the host. Group effects are not drawn on a canvas (`feature art effects`).
+See [mudart.md](mudart.md).
+
 **Widget definitions (A5).** `cairn.layout.defineWidget(def)`, `defineWidgets(compiledOrXml)`:
 
 ```jsonc
@@ -219,7 +225,8 @@ re-set when the palette changes), `hits` become `hit` calls whose actions run wi
   "hits": [ { "ref": "frame", "value": "frame", "on": [ {"event":"click","emit":"select"} ] } ] }
 ```
 
-A node whose name is the definition's id becomes an `ArtElement` with `src` and `alt` only. The layout reads the use node's
+A node whose name is the definition's id becomes an `ArtElement` with `src` and `alt` only (when the host draws art, or has the
+drawing's `.mudart`). The layout reads the use node's
 props (`{bind}` values are resolved by the layout, not sent to the host), computes each part's attributes
 (`{prop}`, `{row}`, `{bind}`, `{fn}` called as `fn(data, {prop, row, key, index, ref})`, `{token}`, or fixed) in
 `refresh`, and calls `part`/`repeat` only when they changed. Rows are an array (keyed by `name`, else index) or an object keyed
@@ -273,13 +280,13 @@ SHLD {@Space.Ship.Status:shields_pct|%d|default:-}%
 {@Nav:active.title|upper} VIEW         = '' + upper(v1) + ' VIEW'                   v1 = data:Nav.active.title
 ```
 
-**What the host has.** cairn reads `abi.expr.functions` (a proposed, optional entry, provided as `wpmu.ui._raw.expr.functions`);
+**What the host has.** cairn reads `abi.expr.functions` (an optional entry, provided as `wpmu.ui._raw.expr.functions`);
 absent, the base set of the engine's native language (`waypointmu/ui/expr.go`) is assumed: `min max round floor ceil abs
-pct str upper lower len`. That set has **no** `fmt`, `si`, `has` or `coalesce` (those are in the CMCP dialect,
-`cmcpexpr.go`, which has a different syntax). So against today's engine `upper`, `lower`, `%d` and `default:` are native,
-and `%.Nf` and `si:` run in script until the engine's language gains `fmt` and `si` (vectors `template-base-host`,
-`template-native`, `template-degraded`). Note also that the engine's `si` (CMCP spec, three significant digits) and the
-reference preview's `si:` (one decimal) can differ in digits for some values; the script path follows the reference.
+pct str upper lower len`. That set has no `fmt` or `si`, so on such an engine `upper`, `lower`, `%d` and `default:` are
+native and `%.Nf` and `si:` run in script. A newer engine lists `fmt`, `si`, `has` and `coalesce` too, and all of them are
+native there (vectors `template-base-host`, `template-native`, `template-degraded`). Note that the engine's `si` (CMCP
+spec, three significant digits) and the reference preview's `si:` (one decimal) can differ in digits for some values;
+the script path follows the preview.
 
 **`when-in`.** `<animate when="{@p:x}" when-in="a b">` plays while the bound value, as text and ignoring case, is one of the
 listed strings (a missing value never matches); without `when-in`, `when` is true/non-zero as before (vectors
@@ -308,7 +315,9 @@ All optional; the ABI version stays 18. With none of them, layouts still load: X
 | Missing | What cairn does |
 |---|---|
 | `abi.art` | An art element is a plain stack without a drawing; `part`, `repeat`, `hit` and `groupEffect` are kept and reported once (`feature art` / `feature hit`, `not_implemented`); `ArtElement.fire` operates hits from script. |
-| a widget definition, no art | The definition's `fallback` list (`unsupported_widget`), with the node's props, including `rows` and `columns`: give a fallback node the props the fallback widget reads. |
+| a widget definition, no art and no `.mudart` | The definition's `fallback` list (`unsupported_widget`), with the node's props and the definition's prop defaults; a label or button without `text` shows `value`, else `label`. |
+| a prop the stand-in widget lacks, on a host with `abi.strictProps` | Left out, reported (`feature <widget> <prop>`) and logged. |
+| binding visibility (`abi.strictProps`) | A bound `show-if` is evaluated by `refresh` and the node is shown or hidden. |
 | `abi.anim` | `cairn.anim` degrades to the end state (existing path). |
 | a widget cairn cannot build | Its `fallback` names, else a label; reported once. |
 | `abi.wm.theme.state` | `themeState` is ignored. |
@@ -320,6 +329,10 @@ All optional; the ABI version stays 18. With none of them, layouts still load: X
   the root takes the layout's id and layout hints.
 * `joystick`, `lights` and `viewscreen` still draw as text or a table (existing degradations).
 * A function bound with `{fn}` runs on every `refresh`; keep it cheap (no timers or per-frame work: 3.2.17 rule).
+* WaypointMU refuses a whole window for a property a widget does not have. Only stand-in widgets are fitted to it. A
+  layout that gives a widget its own such attribute does not open there: for example `<log rows="...">` (cairn's log is a
+  console, which has `lines`), `color` on a label, an unknown attribute, a button with no `text`, or a layout with no `id`.
+  cairn-lua's loader is the same.
 
 ## 12. Worked example
 
@@ -338,7 +351,7 @@ layout.show("tactical");
 
 ## 13. Tests and vectors
 
-`node tests/xmldom.mjs`, `node tests/xml.mjs`, `node tests/layout.mjs`. The vectors are language-neutral JSON, shared with
+`node tests/xmldom.mjs`, `node tests/xml.mjs`, `node tests/layout.mjs`; `node tests/mudart.mjs` for art. The vectors are language-neutral JSON, shared with
 the ports:
 
 * `tests/vectors/xml-dom/*.json`: `{name, xml, expect: DOM}`, `{expectOk}`, or `{expectError:{code,line,col}}` (hand written).

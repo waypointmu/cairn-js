@@ -99,6 +99,19 @@ export const abi = {
     // stop(id): stop an effect started with effect.
     stop: (...a) => host.ui.art.stop(...a),
   },
+  // strictProps: the engine refuses a whole window for one prop that a widget does not have (cairn-lua's rule:
+  // an engine with the canvas query does).
+  strictProps: typeof raw.canvas === "function",
+  // canvas: whether the client shows a canvas node's layers (pictures at places with click areas); a
+  // terminal does not. mudart: the client's compiled-art reader. frame(source, state) takes a .mudart's
+  // text or its path in the package and returns {viewBox, layers, hits, boxes, skipped?, fonts?}; info(source)
+  // returns {viewBox, ids, tags, states, animations, fonts} (API version 20; a host with it reads compiled art 0.2
+  // and runs its animations). Both optional.
+  get canvas() { return typeof raw.canvas === "function" && raw.canvas() === true; },
+  mudart: raw.mudart ? {
+    frame: (...a) => raw.mudart.frame(...a),
+    ...(typeof raw.mudart.info === "function" ? { info: (...a) => raw.mudart.info(...a) } : {}),
+  } : undefined,
   // xml: the host's own XML parser, layer 1 of the layout loader (cairn.xml.parse). Optional: absent when the host
   // has none, and cairn reads XML with its portable scanner. parse(text) returns the neutral DOM
   // {name, attrs, attrOrder, children, text, line, col} (docs/layout.md) or throws an error with line and col.
@@ -131,9 +144,12 @@ export const abi = {
     cancel: (...a) => host.timer.cancel(...a),
   },
   // gmcp.supportReport(pkg, items): report what cairn degraded (GMCP+ 3.3.11). pkg "" is the client
-  // as a whole. Without a host report, the call does nothing (the degrade keeps the end state).
+  // as a whole. Without a host report, the call does nothing (the degrade keeps the end state). The report
+  // is advisory: the engine refuses it without GMCP or the permission, and that must not stop a window.
   gmcp: {
-    supportReport: typeof host.gmcp?.supportReport === "function" ? (...a) => host.gmcp.supportReport(...a) : () => undefined,
+    supportReport: typeof host.gmcp?.supportReport === "function"
+      ? (...a) => { try { return host.gmcp.supportReport(...a); } catch { return undefined; } }
+      : () => undefined,
   },
   // log(level, text): write to the host's log. level is "error", "warn" or "info".
   log: (level, text) => host.log[level](text),

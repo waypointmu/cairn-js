@@ -228,8 +228,8 @@ export class Element {
     if (this._tree && ps.length) queue(this._tree, ...ps);
   }
 
-  /** Sets several properties in one patch. */
-  set(props: Record<string, any>): this {
+  /** Sets several properties in one patch. (Typed `any` so a slider, joystick and lights can set a value.) */
+  set(props: any, ..._more: any[]): this {
     for (const k of Object.keys(props)) this._set(k, props[k]);
     return this;
   }

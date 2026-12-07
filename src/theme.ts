@@ -2,7 +2,7 @@
 // theme: Themes: role colours, fonts, shapes, sounds and named states.
 
 import { abi } from "./host";
-import { flush, raw } from "./core";
+import { flush } from "./core";
 import { nextSeq } from "./element";
 
 // ---------------------------------------------------------------------------------------------
