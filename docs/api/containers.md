@@ -45,6 +45,17 @@ Two children side by side or stacked, with a divider between them.
 export function Split(props: Record<string, any>, a: Child, b: Child): Container {
 ```
 
+## `Canvas`
+
+*function*
+
+Pictures at places: `viewBox` and `layers` (`{ key, x, y, w, h, svg | png }`), `hits` and `boxes`; change them with `set`.
+
+
+```ts
+export function Canvas(props: Record<string, any> = {}, ...c: Child[]): Container {
+```
+
 ## `Tabs`
 
 *function*

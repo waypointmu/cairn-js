@@ -3,7 +3,7 @@
 Generated from the JSDoc in `src/` by `tools/apidoc.py`.
 
 - [anim](anim.md): 18 exported names
-- [containers](containers.md): 5 exported names
+- [containers](containers.md): 6 exported names
 - [core](core.md): 23 exported names
 - [data](data.md): 5 exported names
 - [ease](ease.md): 4 exported names
@@ -14,7 +14,7 @@ Generated from the JSDoc in `src/` by `tools/apidoc.py`.
 - [index](index.md): 1 exported names
 - [layout](layout.md): 29 exported names
 - [layoutxml](layoutxml.md): 11 exported names
-- [mud3d](mud3d.md): 16 exported names
+- [mud3d](mud3d.md): 19 exported names
 - [mudart](mudart.md): 9 exported names
 - [report](report.md): 2 exported names
 - [screen](screen.md): 1 exported names

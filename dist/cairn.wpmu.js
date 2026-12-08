@@ -1743,6 +1743,11 @@ function Split(props, a, b) {
   const s = new Container("split", "split", { ...props, dir: props.dir === "column" ? "col" : props.dir || "row" });
   return s.add(a, b);
 }
+function Canvas(props = {}, ...c) {
+  const canvas = new Container("canvas", "canvas", props);
+  canvas.add(...c);
+  return canvas;
+}
 function Tabs(props = {}, ...pages) {
   return new Container("tabs", "tabs", props).add(...pages);
 }
@@ -5430,8 +5435,9 @@ function zones(v) {
   }
   return out.length ? out.sort() : void 0;
 }
-var OWN = ["model", "heading", "elevation", "size", "palette", "damage", "lod", "step", "x", "y"];
-var CHANGES = ["heading", "elevation", "size", "palette", "damage", "lod", "step"];
+var OWN = ["model", "heading", "elevation", "size", "palette", "damage", "lod", "step", "ring", "depth", "x", "y"];
+var CHANGES = ["heading", "elevation", "size", "palette", "damage", "lod", "step", "ring", "depth"];
+var near = (v) => Math.max(-1e3, Math.min(1e3, finite(v, 0)));
 var View = class extends Element {
   constructor(spec2, stage2 = null) {
     need("mud3d.view");
@@ -5453,6 +5459,8 @@ var View = class extends Element {
     /** @internal */
     __publicField(this, "_across");
     /** @internal */
+    __publicField(this, "_depth");
+    /** @internal */
     __publicField(this, "_held");
     /** @internal */
     __publicField(this, "_dead");
@@ -5460,6 +5468,7 @@ var View = class extends Element {
     this._stage = stage2;
     this._ask = {};
     for (const k of CHANGES) this._ask[k] = spec2[k];
+    this._depth = near(spec2.depth);
     this._held = false;
     this._dead = false;
     if (stage2) {
@@ -5500,6 +5509,12 @@ var View = class extends Element {
       if (k === "size" && this._stage) {
         this._across = Math.max(0, finite(v, this._across));
         this._stage._place();
+      } else if (k === "depth") {
+        const depth = near(v);
+        if (depth !== this._depth) {
+          this._depth = depth;
+          this._stage?._place();
+        }
       } else {
         this._ask[k] = v;
       }
@@ -5522,6 +5537,14 @@ var View = class extends Element {
   /** Sets the ship's width: on a stage in its units, else in screen pixels. */
   resize(size) {
     return this.update({ size });
+  }
+  /** Says how near a ship on a stage is; a higher one is painted over a lower one. Nothing is drawn again. */
+  depth(depth) {
+    return this.update({ depth });
+  }
+  /** cairn-lua keeps pictures all round ready for this ship; a host's renderer is not told. */
+  ring(on) {
+    return this.update({ ring: !!on });
   }
   /** Removes the ship and lets go of its model. */
   destroy() {
@@ -5558,7 +5581,7 @@ var View = class extends Element {
 };
 var Stage = class extends Container {
   constructor(spec2 = {}) {
-    const { width: w, height: h, pixels, ...rest } = spec2;
+    const { width: w, height: h, pixels, backdrop, ...rest } = spec2;
     const width = Math.max(1, finite(w, 1e3));
     const height = Math.max(1, finite(h, 750));
     need("mud3d.stage");
@@ -5571,12 +5594,38 @@ var Stage = class extends Container {
     __publicField(this, "_pixels");
     /** @internal */
     __publicField(this, "_placing");
+    /** @internal */
+    __publicField(this, "_size");
+    /** @internal */
+    __publicField(this, "_backdrop");
     this._box = [0, 0, width, height];
     this._ratio = height / width;
     this._pixels = Math.max(1, finite(pixels, width));
     this._placing = false;
     this._set("viewBox", [0, 0, width, height]);
     this._set("boxes", {});
+    this._size = [width, height];
+    this._backdrop = null;
+    if (backdrop) this.backdrop(backdrop);
+  }
+  _paintBackdrop() {
+    const b = this._backdrop;
+    if (!b) {
+      if (this._props.layers) this._set("layers", []);
+      return;
+    }
+    const r = b.fixed ? this._box : [finite(b.x, 0), finite(b.y, 0), finite(b.w, this._size[0]), finite(b.h, this._size[1])];
+    const picture = typeof b.svg === "string" ? { svg: b.svg } : { png: b.png };
+    this._set("layers", [{ key: "backdrop", x: r[0], y: r[1], w: r[2], h: r[3], ...picture }]);
+  }
+  /** A picture behind the ships; nothing removes it. No ship is drawn again. */
+  backdrop(spec2) {
+    if (spec2 && typeof spec2.svg !== "string" && typeof spec2.png !== "string") {
+      throw new CairnError("BAD_ARGUMENT", "a backdrop has svg or png");
+    }
+    this._backdrop = spec2 ? { ...spec2 } : null;
+    this._paintBackdrop();
+    return this;
   }
   /** @internal Sends the ships' places, once for all the changes of a turn. */
   _place() {
@@ -5590,6 +5639,7 @@ var Stage = class extends Container {
           const w = v._across;
           const h = w * 0.75;
           boxes[v.id] = [v._x - w / 2, v._y - h / 2, w, h];
+          if (v._depth !== 0) boxes[v.id].push(v._depth);
         }
       }
       this._set("boxes", boxes);
@@ -5617,6 +5667,7 @@ var Stage = class extends Container {
     const zoomed = w !== box[2];
     this._box = [finite(x, box[0]), finite(y, box[1]), w, w * this._ratio];
     this._set("viewBox", [...this._box]);
+    if (this._backdrop?.fixed) this._paintBackdrop();
     if (zoomed) {
       for (const v of this.children) if (v instanceof View && v._stage === this) v._refresh();
     }
@@ -5669,6 +5720,11 @@ var Model = class {
       view: { ...i.view ?? { heading: 35, elevation: 28 } }
     };
   }
+  /** Calls `fn` with `info()`. The host reads models itself, so it is at once. */
+  ready(fn) {
+    fn(this.info());
+    return this;
+  }
   /** Lets go. Safe to call twice. */
   release() {
     const entry = this._entry;
@@ -5693,6 +5749,36 @@ function model(source) {
   handles.add(handle);
   return handle;
 }
+var Preload = class {
+  constructor() {
+    /** The models, in the order asked for; undefined where one was refused. */
+    __publicField(this, "handles", []);
+    /** Why those were refused. */
+    __publicField(this, "errors", []);
+    /** How many are still to be read: none, as the host loads at once. */
+    __publicField(this, "pending", 0);
+  }
+  /** Lets go of every model. Safe to call twice. */
+  release() {
+    handles.delete(this);
+    for (const h of this.handles.splice(0)) h?.release();
+  }
+};
+function preload(sources, opts = {}) {
+  need("mud3d.preload");
+  const group = new Preload();
+  for (const source of Array.isArray(sources) ? sources : [sources]) {
+    try {
+      group.handles.push(model(source));
+    } catch (e) {
+      group.handles.push(void 0);
+      group.errors.push(String(e.message ?? e));
+    }
+  }
+  handles.add(group);
+  opts.done?.(group.handles, group.errors);
+  return group;
+}
 function limit(bytes) {
   host2.mud3d?.configure?.({ limit: finite(bytes, 0) });
 }
@@ -5706,7 +5792,7 @@ function release() {
   for (const v of [...mounted]) v.destroy();
   for (const h of [...handles]) h.release();
 }
-var mud3d = { available, view: view2, stage, model, limit, configure, stats, release, View, Stage, Model };
+var mud3d = { available, view: view2, stage, model, preload, limit, configure, stats, release, View, Stage, Model, Preload };
 
 // src/index.ts
 var features = {};
@@ -5737,6 +5823,7 @@ var api = {
   Split,
   Tabs,
   Frame,
+  Canvas,
   Console,
   Label,
   Gauge,
@@ -5776,6 +5863,7 @@ export {
   Button,
   CairnError,
   CairnUnsupported,
+  Canvas,
   Computed,
   Console,
   ConsoleElement,

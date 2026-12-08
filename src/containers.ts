@@ -49,6 +49,13 @@ export function Split(props: Record<string, any>, a: Child, b: Child): Container
   return s.add(a, b);
 }
 
+/** Pictures at places: `viewBox` and `layers` (`{ key, x, y, w, h, svg | png }`), `hits` and `boxes`; change them with `set`. */
+export function Canvas(props: Record<string, any> = {}, ...c: Child[]): Container {
+  const canvas = new Container("canvas", "canvas", props);
+  canvas.add(...c);
+  return canvas;
+}
+
 /**
  * Pages of which one is shown at a time.
  * @param props Props.

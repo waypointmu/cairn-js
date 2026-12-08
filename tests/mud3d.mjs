@@ -87,7 +87,7 @@ function snapshot() {
   }
   const stage = nodes.get("s");
   return plain({ calls, patched: [...patched.keys()].filter((k) => !k.endsWith(".model")).sort(), ships,
-    viewBox: stage?.props.viewBox, boxes: stage?.props.boxes });
+    viewBox: stage?.props.viewBox, boxes: stage?.props.boxes, layers: stage?.props.layers });
 }
 
 // ---- the shared script ------------------------------------------------------------------------
@@ -107,6 +107,9 @@ for (const [i, step] of script.steps.entries()) {
   else if (step.do === "resize") ship.resize(step.size);
   else if (step.do === "destroy") ship.destroy();
   else if (step.do === "pan") stage.pan(step.dx, step.dy);
+  else if (step.do === "depth") ship.depth(step.z);
+  else if (step.do === "ring") ship.ring(step.on);
+  else if (step.do === "backdrop") stage.backdrop(step.spec);
   else if (step.do === "look") stage.look(step.x, step.y, step.width);
   else if (step.do === "close") closeWindow("w");
   await turn();
@@ -154,6 +157,22 @@ mud3d.release();
 await turn();
 assert.deepEqual(mud3d.stats(), { models: 0, views: 0 });
 assert.equal(loaded.size, 0, "release unloads everything");
+
+let done = null;
+const group = mud3d.preload(["models/x.mud3d", "bad"], { done: (handles, errors) => { done = errors.length; } });
+assert.equal(done, 1, "a refused model is reported");
+let title;
+group.handles[0].ready((i) => { title = i.title; });
+assert.equal(title, "Title of models/x.mud3d");
+group.release();
+group.release();
+assert.equal(loaded.size, 0, "a preload lets go");
+const canvas = cairn.Canvas({ id: "c", viewBox: [0, 0, 10, 10] });
+cairn.wm.window({ id: "w4" }, canvas);
+canvas.set({ layers: [{ key: "x", x: 0, y: 0, w: 1, h: 1, svg: "<svg/>" }] });
+await turn();
+assert.equal(nodes.get("c").widget, "canvas");
+assert.equal(nodes.get("c").props.layers[0].key, "x");
 
 // ---- an engine without the renderer -----------------------------------------------------------
 delete raw.mud3d;

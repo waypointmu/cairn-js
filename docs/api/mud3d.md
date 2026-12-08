@@ -82,6 +82,24 @@ Sets the ship's width: on a stage in its units, else in screen pixels.
 resize(
 ```
 
+### `View.depth`
+
+Says how near a ship on a stage is; a higher one is painted over a lower one. Nothing is drawn again.
+
+
+```ts
+depth(
+```
+
+### `View.ring`
+
+cairn-lua keeps pictures all round ready for this ship; a host's renderer is not told.
+
+
+```ts
+ring(
+```
+
 ### `View.destroy`
 
 Removes the ship and lets go of its model.
@@ -102,6 +120,17 @@ What `mud3d.stage` takes, besides element props and layout hints.
 export interface StageSpec {
 ```
 
+## `Backdrop`
+
+*interface*
+
+A picture behind a stage's ships: `svg` or `png`, in stage units, or `fixed` to stay still on screen.
+
+
+```ts
+export interface Backdrop {
+```
+
 ## `Stage`
 
 *class*
@@ -112,6 +141,15 @@ pictures that are already drawn. Make one with `mud3d.stage`.
 
 ```ts
 export class Stage extends Container {
+```
+
+### `Stage.backdrop`
+
+A picture behind the ships; nothing removes it. No ship is drawn again.
+
+
+```ts
+backdrop(
 ```
 
 ### `Stage.add`
@@ -197,6 +235,15 @@ What the model holds, as the host read it.
 info(
 ```
 
+### `Model.ready`
+
+Calls `fn` with `info()`. The host reads models itself, so it is at once.
+
+
+```ts
+ready(
+```
+
 ### `Model.release`
 
 Lets go. Safe to call twice.
@@ -248,6 +295,64 @@ Holds a model, by its path in the package or the file's text.
 
 ```ts
 export function model(source: string): Model {
+```
+
+## `Preload`
+
+*class*
+
+Models loaded ahead and held until `release`. Make one with `mud3d.preload`.
+
+
+```ts
+export class Preload {
+```
+
+### `Preload.handles`
+
+The models, in the order asked for; undefined where one was refused.
+
+
+```ts
+readonly handles:
+```
+
+### `Preload.errors`
+
+Why those were refused.
+
+
+```ts
+readonly errors:
+```
+
+### `Preload.pending`
+
+How many are still to be read: none, as the host loads at once.
+
+
+```ts
+pending =
+```
+
+### `Preload.release`
+
+Lets go of every model. Safe to call twice.
+
+
+```ts
+release(
+```
+
+## `preload`
+
+*function*
+
+Loads models before they are needed. The host reads them in its own time.
+
+
+```ts
+export function preload(sources: string | string[], opts: { done?: (handles: (Model | undefined)[], errors: string[]) => void } = {}): Preload {
 ```
 
 ## `limit`
@@ -302,5 +407,5 @@ The `cairn.mud3d` namespace.
 
 
 ```ts
-export const mud3d = { available, view, stage, model, limit, configure, stats, release, View, Stage, Model };
+export const mud3d = { available, view, stage, model, preload, limit, configure, stats, release, View, Stage, Model, Preload };
 ```

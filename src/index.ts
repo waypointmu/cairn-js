@@ -17,7 +17,7 @@ import { abiVersion, version } from "./version";
 
 declare function queueMicrotask(fn: () => void): void;
 
-export { Frame, Grid, Split, Stack, Tabs } from "./containers";
+export { Canvas, Frame, Grid, Split, Stack, Tabs } from "./containers";
 export { Off, UIEvent, flush } from "./core";
 export { Computed, Verb, computed, data, verb } from "./data";
 export { Child, Container, Element, Length, Size } from "./element";
@@ -29,7 +29,7 @@ export { Surface, Window, WindowOptions } from "./window";
 export { WindowManager, wm } from "./wm";
 export { Workspace, WorkspaceSpec, workspace } from "./workspace";
 
-import { Frame, Grid, Split, Stack, Tabs } from "./containers";
+import { Canvas, Frame, Grid, Split, Stack, Tabs } from "./containers";
 import { flush } from "./core";
 import { computed, data, verb } from "./data";
 import { Container, Element } from "./element";
@@ -76,6 +76,7 @@ const api = {
   Split,
   Tabs,
   Frame,
+  Canvas,
   Console,
   Label,
   Gauge,

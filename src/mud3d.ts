@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// mud3d: 3D models on screen (experimental: .mud3d is not part of any package standard and may change).
+// mud3d: 3D models on screen (experimental: .mud3d and .m3b are not part of any package standard and may change).
 //
 // A thin binding to WaypointMU's renderer (`abi.mud3d`, docs/mud3d.md "Host ABI"), which is the engine's: cairn-js
 // reads no model and draws nothing. It holds each model once, makes a `mud3d` node for each ship, sends only what
@@ -78,6 +78,10 @@ function drop(entry: Entry): void {
 export interface Look {
   heading?: number | false; elevation?: number | false; size?: number | false; palette?: string | false;
   damage?: string[] | false; lod?: number | false; step?: number | false;
+  /** Pictures all round kept ready: cairn-lua's own renderer only, a host's keeps what it keeps. */
+  ring?: boolean;
+  /** -1000 to 1000: on a stage a higher ship is painted over a lower one. */
+  depth?: number | false;
 }
 
 function finite<T>(v: unknown, or: T): number | T {
@@ -93,8 +97,9 @@ function zones(v: unknown): string[] | undefined {
   return out.length ? out.sort() : undefined;
 }
 
-const OWN = ["model", "heading", "elevation", "size", "palette", "damage", "lod", "step", "x", "y"];
-const CHANGES = ["heading", "elevation", "size", "palette", "damage", "lod", "step"];
+const OWN = ["model", "heading", "elevation", "size", "palette", "damage", "lod", "step", "ring", "depth", "x", "y"];
+const CHANGES = ["heading", "elevation", "size", "palette", "damage", "lod", "step", "ring", "depth"];
+const near = (v: unknown): number => Math.max(-1000, Math.min(1000, finite(v, 0)));
 
 /** What `mud3d.view` and `stage.add` take, besides element props and layout hints. */
 export interface ViewSpec extends Omit<Look, "size"> {
@@ -113,6 +118,7 @@ export class View extends Element {
   /** @internal */ _x!: number;
   /** @internal */ _y!: number;
   /** @internal */ _across!: number;
+  /** @internal */ _depth!: number;
   /** @internal */ _held!: boolean;
   /** @internal */ _dead!: boolean;
 
@@ -127,6 +133,7 @@ export class View extends Element {
     this._stage = stage;
     this._ask = {};
     for (const k of CHANGES) this._ask[k] = (spec as any)[k];
+    this._depth = near(spec.depth);
     this._held = false;
     this._dead = false;
     if (stage) {
@@ -170,6 +177,12 @@ export class View extends Element {
       if (k === "size" && this._stage) {
         this._across = Math.max(0, finite(v, this._across));
         this._stage._place();
+      } else if (k === "depth") {
+        const depth = near(v);
+        if (depth !== this._depth) {
+          this._depth = depth;
+          this._stage?._place();
+        }
       } else {
         this._ask[k] = v;
       }
@@ -195,6 +208,16 @@ export class View extends Element {
   /** Sets the ship's width: on a stage in its units, else in screen pixels. */
   resize(size: number): this {
     return this.update({ size });
+  }
+
+  /** Says how near a ship on a stage is; a higher one is painted over a lower one. Nothing is drawn again. */
+  depth(depth: number): this {
+    return this.update({ depth });
+  }
+
+  /** cairn-lua keeps pictures all round ready for this ship; a host's renderer is not told. */
+  ring(on: boolean): this {
+    return this.update({ ring: !!on });
   }
 
   /** Removes the ship and lets go of its model. */
@@ -239,7 +262,13 @@ export interface StageSpec {
   width?: number;
   height?: number;
   pixels?: number;
+  backdrop?: Backdrop;
   [prop: string]: unknown;
+}
+
+/** A picture behind a stage's ships: `svg` or `png`, in stage units, or `fixed` to stay still on screen. */
+export interface Backdrop {
+  svg?: string; png?: string; x?: number; y?: number; w?: number; h?: number; fixed?: boolean;
 }
 
 /**
@@ -251,9 +280,11 @@ export class Stage extends Container {
   /** @internal */ _ratio!: number;
   /** @internal */ _pixels!: number;
   /** @internal */ _placing!: boolean;
+  /** @internal */ _size!: number[];
+  /** @internal */ _backdrop!: Backdrop | null;
 
   constructor(spec: StageSpec = {}) {
-    const { width: w, height: h, pixels, ...rest } = spec;
+    const { width: w, height: h, pixels, backdrop, ...rest } = spec;
     const width = Math.max(1, finite(w, 1000));
     const height = Math.max(1, finite(h, 750));
     need("mud3d.stage");
@@ -264,6 +295,30 @@ export class Stage extends Container {
     this._placing = false;
     this._set("viewBox", [0, 0, width, height]);
     this._set("boxes", {});
+    this._size = [width, height];
+    this._backdrop = null;
+    if (backdrop) this.backdrop(backdrop);
+  }
+
+  private _paintBackdrop(): void {
+    const b = this._backdrop;
+    if (!b) {
+      if (this._props.layers) this._set("layers", []);
+      return;
+    }
+    const r = b.fixed ? this._box : [finite(b.x, 0), finite(b.y, 0), finite(b.w, this._size[0]), finite(b.h, this._size[1])];
+    const picture = typeof b.svg === "string" ? { svg: b.svg } : { png: b.png };
+    this._set("layers", [{ key: "backdrop", x: r[0], y: r[1], w: r[2], h: r[3], ...picture }]);
+  }
+
+  /** A picture behind the ships; nothing removes it. No ship is drawn again. */
+  backdrop(spec?: Backdrop | null): this {
+    if (spec && typeof spec.svg !== "string" && typeof spec.png !== "string") {
+      throw new CairnError("BAD_ARGUMENT", "a backdrop has svg or png");
+    }
+    this._backdrop = spec ? { ...spec } : null;
+    this._paintBackdrop();
+    return this;
   }
 
   /** @internal Sends the ships' places, once for all the changes of a turn. */
@@ -278,6 +333,8 @@ export class Stage extends Container {
           const w = v._across;
           const h = w * 0.75;
           boxes[v.id] = [v._x - w / 2, v._y - h / 2, w, h];
+          // a fifth number is how near it is (canvas contract: higher is painted over lower)
+          if (v._depth !== 0) boxes[v.id].push(v._depth);
         }
       }
       this._set("boxes", boxes);
@@ -308,6 +365,7 @@ export class Stage extends Container {
     const zoomed = w !== box[2];
     this._box = [finite(x, box[0]), finite(y, box[1]), w, w * this._ratio];
     this._set("viewBox", [...this._box]);
+    if (this._backdrop?.fixed) this._paintBackdrop();
     if (zoomed) for (const v of this.children) if (v instanceof View && v._stage === this) v._refresh();
     return this;
   }
@@ -360,6 +418,12 @@ export class Model {
       faces: i.faces, vertices: i.vertices, view: { ...(i.view ?? { heading: 35, elevation: 28 }) } };
   }
 
+  /** Calls `fn` with `info()`. The host reads models itself, so it is at once. */
+  ready(fn: (info: ModelInfo | null, message?: string) => void): this {
+    fn(this.info());
+    return this;
+  }
+
   /** Lets go. Safe to call twice. */
   release(): void {
     const entry = this._entry;
@@ -393,6 +457,39 @@ export function model(source: string): Model {
   return handle;
 }
 
+/** Models loaded ahead and held until `release`. Make one with `mud3d.preload`. */
+export class Preload {
+  /** The models, in the order asked for; undefined where one was refused. */
+  readonly handles: (Model | undefined)[] = [];
+  /** Why those were refused. */
+  readonly errors: string[] = [];
+  /** How many are still to be read: none, as the host loads at once. */
+  pending = 0;
+
+  /** Lets go of every model. Safe to call twice. */
+  release(): void {
+    handles.delete(this as any);
+    for (const h of this.handles.splice(0)) h?.release();
+  }
+}
+
+/** Loads models before they are needed. The host reads them in its own time. */
+export function preload(sources: string | string[], opts: { done?: (handles: (Model | undefined)[], errors: string[]) => void } = {}): Preload {
+  need("mud3d.preload");
+  const group = new Preload();
+  for (const source of Array.isArray(sources) ? sources : [sources]) {
+    try {
+      group.handles.push(model(source));
+    } catch (e) {
+      group.handles.push(undefined);
+      group.errors.push(String((e as Error).message ?? e));
+    }
+  }
+  handles.add(group as any);
+  opts.done?.(group.handles, group.errors);
+  return group;
+}
+
 /** Asks the host to limit its cached drawings to `bytes`; nothing (or 0) is no limit, which is the default. */
 export function limit(bytes?: number | null): void {
   host.mud3d?.configure?.({ limit: finite(bytes, 0) });
@@ -415,4 +512,4 @@ export function release(): void {
 }
 
 /** The `cairn.mud3d` namespace. */
-export const mud3d = { available, view, stage, model, limit, configure, stats, release, View, Stage, Model };
+export const mud3d = { available, view, stage, model, preload, limit, configure, stats, release, View, Stage, Model, Preload };
