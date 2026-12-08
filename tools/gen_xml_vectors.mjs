@@ -19,7 +19,7 @@ const NEW = {
     <vbox id="root">
       <transition ref="c_ship" id="first" on="show|change" ms="0" delay="40" loop="-1" yoyo="true" from="opacity:0,y:14" on-finish="done"/>
       <state ref="logbtn" on="hover" fill="#fff993"/>
-      <animate ref="root" effect="blink" on="event:hit" for="400"/>
+      <animate ref="root" effect="blink" on="gmcp:Space.Event.Hit" for="400"/>
       <svg-part ref="lamp" stroke="{@Char.Status:colour}"/>
       <button id="logbtn" text="LOG"><on event="click" sound="ui.select"/></button>
     </vbox>
@@ -59,6 +59,7 @@ const NEW = {
 </widgets>`],
   "gmcp-full": ["gmcp", `<gmcp xmlns="http://waypointmu.net/gmcp-plus/1" format="1">
   <subscribe pkg="Char.Vitals"/>
+  <listen name="Space.Event.*"/>
   <widgets file="widgets/catalogue.xml"/>
   <widget-defs file="widgets/defs.xml"/>
   <routes><route kind="ship" view="frame" region="chrome"/><route kind="console" id="ops" view="console" priority="2"/></routes>

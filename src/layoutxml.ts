@@ -746,11 +746,13 @@ export function parseGmcpXML(text: string, opts: { compiledNames?: boolean } = {
   const file = (path: string): string => (opts.compiledNames ? path.replace(/\.xml$/, ".json") : path);
   const out: any = { format: 1, kind: "gmcp" };
   const subscribe: string[] = [];
+  const listen: string[] = [];
   const views: any[] = [];
   const panels: any[] = [];
   const routes: any[] = [];
   for (const c of root.children) {
     if (c.name === "subscribe") subscribe.push(attr(c, "pkg"));
+    else if (c.name === "listen") listen.push(attr(c, "name"));
     else if (c.name === "look") {
       out.look = { id: attr(c, "id") };
       if (attr(c, "title") !== "") out.look.title = attr(c, "title");
@@ -789,6 +791,7 @@ export function parseGmcpXML(text: string, opts: { compiledNames?: boolean } = {
     }
   }
   if (subscribe.length) out.subscribe = subscribe;
+  if (listen.length) out.listen = listen;
   if (views.length) out.views = views;
   if (panels.length) out.panels = panels;
   if (routes.length) out.routes = routes;
