@@ -14,6 +14,7 @@ Generated from the JSDoc in `src/` by `tools/apidoc.py`.
 - [index](index.md): 1 exported names
 - [layout](layout.md): 29 exported names
 - [layoutxml](layoutxml.md): 11 exported names
+- [mud3d](mud3d.md): 16 exported names
 - [mudart](mudart.md): 9 exported names
 - [report](report.md): 2 exported names
 - [screen](screen.md): 1 exported names

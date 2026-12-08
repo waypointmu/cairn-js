@@ -1253,6 +1253,12 @@ behaviour; the source is unchanged.
 state)` and `abi.mudart.info(source)` are the host's reader of compiled art (`wpmu.ui._raw.mudart`); see mudart.md.
 `abi.mudart` is `undefined` when the host has none. cairn-js reads no art itself.
 
+### `abi.mud3d`
+
+`load(source)`, `unload(id)` and optionally `configure(options)`: the host's own 3D renderer
+(`wpmu.ui._raw.mud3d`), with the `mud3d` widget. `undefined` when the host has none; `cairn.mud3d` then raises
+`UNSUPPORTED`. The full contract is in [mud3d.md](mud3d.md#host-abi).
+
 ### `abi.strictProps`
 
 True when the host refuses a whole window for one property a widget does not have (WaypointMU with the canvas query).

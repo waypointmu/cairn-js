@@ -50,6 +50,7 @@ import { EASINGS } from "./ease";
 import { layout } from "./layout";
 import { xml } from "./xml";
 import { mudart } from "./mudart";
+import { mud3d } from "./mud3d";
 
 /**
  * The feature sets this build claims (GMCP+ section 3.2.11). A set is claimed only when every part
@@ -59,7 +60,7 @@ export const features: Record<string, string> = {};
 
 export { abiVersion, requiresEngine, version } from "./version";
 
-export { layout, mudart, xml };
+export { layout, mud3d, mudart, xml };
 export { Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen, anim, tween, effect, sequence, parallel, ease, EFFECTS, AnimHandle, CairnError, CairnUnsupported, EASINGS, reducedMotion };
 
 const api = {
@@ -67,6 +68,7 @@ const api = {
   Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen, anim, CairnError, CairnUnsupported, features,
   layout,
   mudart,
+  mud3d,
   xml,
   wm,
   Stack,

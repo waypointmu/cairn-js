@@ -115,6 +115,13 @@ var abi = {
     frame: (...a) => raw.mudart.frame(...a),
     ...typeof raw.mudart.info === "function" ? { info: (...a) => raw.mudart.info(...a) } : {}
   } : void 0,
+  // mud3d: the host's own 3D renderer (docs/mud3d.md, "Host ABI"): load(path or text) gives a handle and what the
+  // model holds, unload(handle) lets go; a ship is a `mud3d` node. Optional, and in no WaypointMU release yet.
+  mud3d: typeof raw.mud3d?.load === "function" && typeof raw.mud3d?.unload === "function" ? {
+    load: (...a) => raw.mud3d.load(...a),
+    unload: (...a) => raw.mud3d.unload(...a),
+    ...typeof raw.mud3d.configure === "function" ? { configure: (...a) => raw.mud3d.configure(...a) } : {}
+  } : void 0,
   // read(path): a file of the calling package as text, or null. Optional; used to give compiled art's reader a
   // drawing with effects added to it.
   read: typeof raw.read === "function" ? (...a) => raw.read(...a) : void 0,
@@ -564,12 +571,12 @@ function sequence(...steps2) {
   return out;
 }
 function parallel(...steps2) {
-  const handles = steps2.map((s) => typeof s === "function" ? s() : s).filter(Boolean);
+  const handles2 = steps2.map((s) => typeof s === "function" ? s() : s).filter(Boolean);
   const out = new AnimHandle("parallel");
-  out._stopper = (opts) => handles.forEach((h) => h.stop(opts));
-  let left = handles.length;
+  out._stopper = (opts) => handles2.forEach((h) => h.stop(opts));
+  let left = handles2.length;
   if (left === 0) out._finish();
-  for (const h of handles) h.onDone(() => {
+  for (const h of handles2) h.onDone(() => {
     if (--left === 0) out._finish();
   });
   return out;
@@ -2269,9 +2276,9 @@ var Workspace = class {
    */
   prompt(label, def = "") {
     flush();
-    return new Promise((resolve) => {
-      const r = abi.workspace.call(this.tree, "prompt", label, def, (v, ok) => resolve(ok ? v : null));
-      if (r === void 0 || r === null) resolve(null);
+    return new Promise((resolve2) => {
+      const r = abi.workspace.call(this.tree, "prompt", label, def, (v, ok) => resolve2(ok ? v : null));
+      if (r === void 0 || r === null) resolve2(null);
     });
   }
   /**
@@ -2281,9 +2288,9 @@ var Workspace = class {
    */
   confirm(text) {
     flush();
-    return new Promise((resolve) => {
-      const r = abi.workspace.call(this.tree, "confirm", text, (ok) => resolve(ok));
-      if (r === void 0 || r === null) resolve(false);
+    return new Promise((resolve2) => {
+      const r = abi.workspace.call(this.tree, "confirm", text, (ok) => resolve2(ok));
+      if (r === void 0 || r === null) resolve2(false);
     });
   }
 };
@@ -2334,9 +2341,9 @@ function showable(doc) {
   return Boolean(abi.canvas || doc.info?.cells?.length);
 }
 function readArt(source) {
-  const host2 = abi.mudart;
-  if (host2.info) return { source, info: host2.info(source) || {} };
-  host2.frame(source, {});
+  const host3 = abi.mudart;
+  if (host3.info) return { source, info: host3.info(source) || {} };
+  host3.frame(source, {});
   return { source };
 }
 function compiledArt(src, read) {
@@ -2779,9 +2786,9 @@ var ArtElement = class extends Container {
     if (changed) this._redraw();
     for (const name of [...this._waiting.keys()]) {
       if (id === void 0 || id === name) {
-        const handles = this._waiting.get(name);
+        const handles2 = this._waiting.get(name);
         this._waiting.delete(name);
-        for (const h of handles) h._finish();
+        for (const h of handles2) h._finish();
       }
     }
     return this;
@@ -5015,7 +5022,7 @@ var Layout = class _Layout {
    * @returns Stops watching.
    */
   watch(g) {
-    const handles = [];
+    const handles2 = [];
     let queued = false;
     const kick = () => {
       if (queued) return;
@@ -5029,11 +5036,11 @@ var Layout = class _Layout {
     for (const p of all) {
       if (this._local.has(p)) continue;
       try {
-        handles.push(g.on("data", p, kick));
+        handles2.push(g.on("data", p, kick));
       } catch {
       }
     }
-    return () => handles.forEach((h) => g.off && g.off(h));
+    return () => handles2.forEach((h) => g.off && g.off(h));
   }
   // <art-state> and <play> (A13): the drawing's own state is set, and its animation runs, while the condition holds.
   _runArt() {
@@ -5093,22 +5100,22 @@ var Layout = class _Layout {
    * @param view The view's name.
    * @returns This layout.
    */
-  show(view2) {
+  show(view3) {
     if (!this._slots.length && this._parent) {
-      this._parent.show(view2);
+      this._parent.show(view3);
       return this;
     }
-    const entry = this._opts.views?.[view2];
-    this._shown = view2;
+    const entry = this._opts.views?.[view3];
+    this._shown = view3;
     if (entry && this._slots.length) {
       const region = this._slots.some((s) => s.region === "main") ? "main" : this._slots[0].region;
-      let child = this._children.get(view2);
+      let child = this._children.get(view3);
       if (!child) {
         const spec2 = "layout" in entry && entry.layout ? entry.layout : entry;
         const fns = "layout" in entry && entry.layout ? entry.fns : void 0;
         child = new _Layout(spec2, { ...this._opts, fns: fns || this._opts.fns, _inSlot: true });
         child._parent = this;
-        this._children.set(view2, child);
+        this._children.set(view3, child);
       }
       for (const s of this._slots) if (s.region === region) s.fill(child);
       child.refresh();
@@ -5119,11 +5126,11 @@ var Layout = class _Layout {
         const e = this._opts.views[name];
         return e && (e.layout || e).screens?.[0]?.title || name.charAt(0).toUpperCase() + name.slice(1);
       };
-      const nav = { views: Object.keys(this._opts.views).map((name) => ({ name, title: title(name), active: name === view2 })) };
-      if (view2 in this._opts.views) nav.active = { name: view2, title: title(view2) };
+      const nav = { views: Object.keys(this._opts.views).map((name) => ({ name, title: title(name), active: name === view3 })) };
+      if (view3 in this._opts.views) nav.active = { name: view3, title: title(view3) };
       publish("Nav", nav);
     }
-    if (this._opts.onShow) this._opts.onShow(view2);
+    if (this._opts.onShow) this._opts.onShow(view3);
     return this;
   }
   /** The view shown in the slot now, or null. */
@@ -5366,6 +5373,341 @@ var layout = {
   templateExpr
 };
 
+// src/mud3d.ts
+var host2 = abi;
+var entries = /* @__PURE__ */ new Map();
+var mounted = /* @__PURE__ */ new Set();
+var handles = /* @__PURE__ */ new Set();
+function badModel(why) {
+  throw new CairnError("BAD_MODEL", why);
+}
+function need(name) {
+  if (!host2.mud3d) throw new CairnUnsupported(name, "mud3d");
+}
+function resolve(source) {
+  if (source instanceof Model && source._entry) return source._entry;
+  if (typeof source !== "string") badModel("a model is a path, a file's text or a mud3d.model");
+  return entries.get(source) ?? { source, refs: 0, info: null };
+}
+function acquire(entry) {
+  let shared = entries.get(entry.source);
+  if (!shared) {
+    let info;
+    try {
+      info = host2.mud3d.load(entry.source);
+    } catch (e) {
+      badModel(String(e.message ?? e));
+    }
+    if (!info || info.id === void 0 || info.id === null) badModel("the host did not load the model");
+    entry.info = info;
+    shared = entry;
+    entries.set(entry.source, entry);
+  }
+  shared.refs++;
+  return shared;
+}
+function drop(entry) {
+  entry.refs--;
+  if (entry.refs > 0) return;
+  entries.delete(entry.source);
+  if (entry.info) {
+    try {
+      host2.mud3d.unload(entry.info.id);
+    } catch {
+    }
+    entry.info = null;
+  }
+}
+function finite(v, or) {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN;
+  return n === n && n <= 1e9 && n >= -1e9 ? n : or;
+}
+var isName = (v) => typeof v === "string" && v.length <= 64 && /^[A-Za-z0-9_.-]+$/.test(v);
+function zones(v) {
+  const out = [];
+  if (Array.isArray(v)) {
+    for (const z of v) if (isName(z) && !out.includes(z) && out.length < 64) out.push(z);
+  }
+  return out.length ? out.sort() : void 0;
+}
+var OWN = ["model", "heading", "elevation", "size", "palette", "damage", "lod", "step", "x", "y"];
+var CHANGES = ["heading", "elevation", "size", "palette", "damage", "lod", "step"];
+var View = class extends Element {
+  constructor(spec2, stage2 = null) {
+    need("mud3d.view");
+    const entry = resolve(spec2.model);
+    const rest = {};
+    for (const k of Object.keys(spec2)) if (!OWN.includes(k)) rest[k] = spec2[k];
+    rest.alt = rest.alt ?? entry.info?.title ?? "3D model";
+    super("mud3d", "mud3d", rest);
+    /** @internal */
+    __publicField(this, "_entry");
+    /** @internal */
+    __publicField(this, "_stage");
+    /** @internal */
+    __publicField(this, "_ask");
+    /** @internal */
+    __publicField(this, "_x");
+    /** @internal */
+    __publicField(this, "_y");
+    /** @internal */
+    __publicField(this, "_across");
+    /** @internal */
+    __publicField(this, "_held");
+    /** @internal */
+    __publicField(this, "_dead");
+    this._entry = entry;
+    this._stage = stage2;
+    this._ask = {};
+    for (const k of CHANGES) this._ask[k] = spec2[k];
+    this._held = false;
+    this._dead = false;
+    if (stage2) {
+      this._x = finite(spec2.x, 0);
+      this._y = finite(spec2.y, 0);
+      this._across = Math.max(0, finite(spec2.size, stage2._box[2] / 8));
+      this._set("anchor", this.id);
+    }
+  }
+  // Sends one prop of the node, only when it changes.
+  _put(prop, value) {
+    const old = this._props[prop];
+    if (Array.isArray(value) && Array.isArray(old) && value.join(",") === old.join(",")) return;
+    if (old !== value) this._set(prop, value);
+  }
+  /** @internal The host rounds the view and picks the level of detail; cairn passes on what was asked. */
+  _refresh() {
+    if (!this._held) return;
+    const look = this._ask;
+    const size = this._stage ? this._across * this._stage._pixels / this._stage._box[2] : finite(look.size, 320);
+    const lod = finite(look.lod, null);
+    const step = finite(look.step, null);
+    this._put("model", this._entry.info.id);
+    this._put("heading", finite(look.heading, void 0));
+    this._put("elevation", finite(look.elevation, void 0));
+    this._put("pixels", size);
+    this._put("palette", isName(look.palette) ? look.palette : void 0);
+    this._put("damage", zones(look.damage));
+    this._put("lod", lod === null ? void 0 : Math.max(0, Math.min(3, Math.floor(lod))));
+    this._put("step", step === null ? void 0 : Math.max(1, Math.min(45, Math.floor(step))));
+  }
+  /** Changes how the ship looks. On a stage `size` is in the stage's units. */
+  update(changes) {
+    for (const k of CHANGES) {
+      let v = changes[k];
+      if (v === void 0) continue;
+      if (v === false) v = void 0;
+      if (k === "size" && this._stage) {
+        this._across = Math.max(0, finite(v, this._across));
+        this._stage._place();
+      } else {
+        this._ask[k] = v;
+      }
+    }
+    this._refresh();
+    return this;
+  }
+  /** Turns the ship: `heading` 0 is seen from ahead, 90 from starboard; `elevation` 90 from above. */
+  turn(heading, elevation) {
+    return this.update({ heading, elevation });
+  }
+  /** Moves a ship on its stage to (`x`, `y`), its centre. Nothing is drawn again. */
+  move(x, y) {
+    if (!this._stage) throw new CairnError("BAD_ARGUMENT", "only a ship on a stage can be moved");
+    this._x = finite(x, this._x);
+    this._y = finite(y, this._y);
+    this._stage._place();
+    return this;
+  }
+  /** Sets the ship's width: on a stage in its units, else in screen pixels. */
+  resize(size) {
+    return this.update({ size });
+  }
+  /** Removes the ship and lets go of its model. */
+  destroy() {
+    this._dead = true;
+    this.dispose();
+  }
+  /** @internal */
+  _hold() {
+    if (this._held || this._dead) return;
+    try {
+      this._entry = acquire(this._entry);
+    } catch (e) {
+      abi.log("error", "cairn.mud3d: " + String(e.message));
+      return;
+    }
+    this._held = true;
+    mounted.add(this);
+    this._refresh();
+  }
+  _mount(tree) {
+    super._mount(tree);
+    registry.set(this.id, this);
+    this._hold();
+  }
+  _unmount() {
+    super._unmount();
+    registry.delete(this.id);
+    if (!this._held) return;
+    this._held = false;
+    delete this._props.model;
+    mounted.delete(this);
+    drop(this._entry);
+  }
+};
+var Stage = class extends Container {
+  constructor(spec2 = {}) {
+    const { width: w, height: h, pixels, ...rest } = spec2;
+    const width = Math.max(1, finite(w, 1e3));
+    const height = Math.max(1, finite(h, 750));
+    need("mud3d.stage");
+    super("mud3dstage", "canvas", rest);
+    /** @internal */
+    __publicField(this, "_box");
+    /** @internal */
+    __publicField(this, "_ratio");
+    /** @internal */
+    __publicField(this, "_pixels");
+    /** @internal */
+    __publicField(this, "_placing");
+    this._box = [0, 0, width, height];
+    this._ratio = height / width;
+    this._pixels = Math.max(1, finite(pixels, width));
+    this._placing = false;
+    this._set("viewBox", [0, 0, width, height]);
+    this._set("boxes", {});
+  }
+  /** @internal Sends the ships' places, once for all the changes of a turn. */
+  _place() {
+    if (this._placing) return;
+    this._placing = true;
+    queueMicrotask(() => {
+      this._placing = false;
+      const boxes = {};
+      for (const v of this.children) {
+        if (v instanceof View && v._stage === this) {
+          const w = v._across;
+          const h = w * 0.75;
+          boxes[v.id] = [v._x - w / 2, v._y - h / 2, w, h];
+        }
+      }
+      this._set("boxes", boxes);
+    });
+  }
+  /** Puts a ship on the stage: `x` and `y` (its centre) and `size` (its width) in the stage's units. */
+  add(...what) {
+    const spec2 = what[0];
+    if (spec2 instanceof Element || typeof spec2 === "string") return super.add(...what);
+    const view3 = new View(spec2, this);
+    super.add(view3);
+    this._place();
+    return view3;
+  }
+  /** Takes a ship off the stage. */
+  remove(view3) {
+    super.remove(view3);
+    this._place();
+    return this;
+  }
+  /** Shows another part of the stage. A change of `width` is a zoom, which changes the ships' size on screen. */
+  look(x, y, width) {
+    const box = this._box;
+    const w = Math.max(1e-3, finite(width, box[2]));
+    const zoomed = w !== box[2];
+    this._box = [finite(x, box[0]), finite(y, box[1]), w, w * this._ratio];
+    this._set("viewBox", [...this._box]);
+    if (zoomed) {
+      for (const v of this.children) if (v instanceof View && v._stage === this) v._refresh();
+    }
+    return this;
+  }
+  /** Moves what is shown. No ship is drawn or placed again. */
+  pan(dx, dy) {
+    return this.look(this._box[0] + finite(dx, 0), this._box[1] + finite(dy, 0));
+  }
+  /** Says how wide the stage now is on screen, in pixels. */
+  screen(pixels) {
+    this._pixels = Math.max(1, finite(pixels, this._pixels));
+    for (const v of this.children) if (v instanceof View && v._stage === this) v._refresh();
+    return this;
+  }
+  /** Removes the stage and every ship on it. */
+  destroy() {
+    for (const v of [...this.children]) if (v instanceof View) v.destroy();
+    this.dispose();
+  }
+  _mount(tree) {
+    registry.set(this.id, this);
+    super._mount(tree);
+  }
+  _unmount() {
+    super._unmount();
+    registry.delete(this.id);
+  }
+};
+var Model = class {
+  constructor(entry) {
+    /** @internal */
+    __publicField(this, "_entry");
+    /** The content's hash, as the host gave it. */
+    __publicField(this, "hash");
+    this._entry = entry;
+    this.hash = entry.info.hash;
+  }
+  /** What the model holds, as the host read it. */
+  info() {
+    const i = this._entry?.info;
+    if (!i) badModel("the model was released");
+    return {
+      name: i.name,
+      title: i.title,
+      zones: [...i.zones ?? []],
+      palettes: [...i.palettes ?? []],
+      faces: i.faces,
+      vertices: i.vertices,
+      view: { ...i.view ?? { heading: 35, elevation: 28 } }
+    };
+  }
+  /** Lets go. Safe to call twice. */
+  release() {
+    const entry = this._entry;
+    if (!entry) return;
+    this._entry = null;
+    handles.delete(this);
+    drop(entry);
+  }
+};
+function available() {
+  return !!host2.mud3d;
+}
+function view2(spec2) {
+  return new View(spec2);
+}
+function stage(spec2 = {}) {
+  return new Stage(spec2);
+}
+function model(source) {
+  need("mud3d.model");
+  const handle = new Model(acquire(resolve(source)));
+  handles.add(handle);
+  return handle;
+}
+function limit(bytes) {
+  host2.mud3d?.configure?.({ limit: finite(bytes, 0) });
+}
+function configure(opts) {
+  host2.mud3d?.configure?.({ ...opts });
+}
+function stats() {
+  return { models: entries.size, views: mounted.size };
+}
+function release() {
+  for (const v of [...mounted]) v.destroy();
+  for (const h of [...handles]) h.release();
+}
+var mud3d = { available, view: view2, stage, model, limit, configure, stats, release, View, Stage, Model };
+
 // src/index.ts
 var features = {};
 var api = {
@@ -5387,6 +5729,7 @@ var api = {
   features,
   layout,
   mudart,
+  mud3d,
   xml,
   wm,
   Stack,
@@ -5483,6 +5826,7 @@ export {
   flush,
   from,
   layout,
+  mud3d,
   mudart,
   parallel,
   reducedMotion,

@@ -114,6 +114,13 @@ export const abi = {
     frame: (...a) => raw.mudart.frame(...a),
     ...(typeof raw.mudart.info === "function" ? { info: (...a) => raw.mudart.info(...a) } : {}),
   } : undefined,
+  // mud3d: the host's own 3D renderer (docs/mud3d.md, "Host ABI"): load(path or text) gives a handle and what the
+  // model holds, unload(handle) lets go; a ship is a `mud3d` node. Optional, and in no WaypointMU release yet.
+  mud3d: typeof raw.mud3d?.load === "function" && typeof raw.mud3d?.unload === "function" ? {
+    load: (...a) => raw.mud3d.load(...a),
+    unload: (...a) => raw.mud3d.unload(...a),
+    ...(typeof raw.mud3d.configure === "function" ? { configure: (...a) => raw.mud3d.configure(...a) } : {}),
+  } : undefined,
   // read(path): a file of the calling package as text, or null. Optional; used to give compiled art's reader a
   // drawing with effects added to it.
   read: typeof raw.read === "function" ? (...a) => raw.read(...a) : undefined,
