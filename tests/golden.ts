@@ -152,3 +152,44 @@ export function runShipped(bytes: Uint8Array): string {
   for (let i = 0; i < 96 * 72; i++) if (img.rgba[4 * i + 3] > 0) covered++;
   return JSON.stringify({ covered, glows: mesh.glows!.length, triangles: mesh.triangles.length / 3 });
 }
+
+/** The base picture's mesh: the flat-min data plus, per triangle, the corner normals, polygon, group and crease cosine. */
+export function goldenBaseMesh(lod: any, expected: any, palettes: any, ship: string): Mesh {
+  const mesh = goldenMesh(lod, expected, palettes, ship);
+  mesh.cornerNormals = [];
+  mesh.polygon = [];
+  mesh.group = [];
+  mesh.creaseCos = [];
+  // the fan of each polygon: triangles follow the polygons in order, count-2 of them each
+  // corner_normals is per corner: polygon f owns the corners first .. first+count-1, in order (the vertex ids of its
+  // corners are in polygon.corners, not the corner ids)
+  let t = 0, first = 0;
+  lod.polygons.forEach((poly: any, pi: number) => {
+    const cs: number[] = poly.corners;
+    const cnOf = (j: number): number[] => lod.corner_normals[first + j];
+    for (let j = 1; j + 1 < cs.length; j++, t++) {
+      for (const k of [0, j, j + 1]) {
+        const cn = cnOf(k);
+        mesh.cornerNormals!.push(cn[0], cn[1], cn[2]);
+      }
+      mesh.polygon!.push(pi);
+      mesh.group!.push(poly.grp);
+      const part = lod.parts[poly.part];
+      mesh.creaseCos!.push(part.crease_cos ?? part[2] ?? -1);
+    }
+    first += cs.length;
+  });
+  return mesh;
+}
+
+/** The base picture (smooth, outline, creases) of romulan-scout, scored against three-quarter.base.png. */
+export function runGoldenBase(latText: string, expText: string, palText: string, refBytes: Uint8Array): string {
+  const lod = JSON.parse(latText), exp = JSON.parse(expText), pal = JSON.parse(palText);
+  const mesh = goldenBaseMesh(lod, exp, pal, "romulan-scout");
+  const ref = decodePNG(refBytes);
+  const t0 = Date.now();
+  const ours = render(mesh, { W: 96, H: 72, heading: 38, elevation: 22, shading: "smooth", outline: true, creases: true });
+  const ms = Date.now() - t0;
+  const r = score(ours, ref);
+  return JSON.stringify({ size: [ref.w, ref.h], iou: r.iou, diff: r.diff, covered: r.covered, ms });
+}

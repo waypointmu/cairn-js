@@ -98,6 +98,7 @@ func main() {
 	must(err)
 	_, err = vm.Eval("function runRaster(a,b,c,d){ return G.runGolden(a,b,c,hexBytes(d)); }"+
 		"function runCameraQJS(a,b){ return C.runCamera(a,b); }"+
+		"function runBaseQJS(a,b,c,d){ return G.runGoldenBase(a,b,c,hexBytes(d)); }"+
 		"function runShippedQJS(h){ return G.runShipped(hexBytes(h)); }", quickjs.EvalGlobal)
 	must(err)
 
@@ -235,6 +236,19 @@ func main() {
 		check(rr.Iou >= 0.97, "raster IoU in QuickJS %.4f", rr.Iou)
 		check(rr.Diff <= 10, "raster colour diff in QuickJS %.2f", rr.Diff)
 		fmt.Printf("romulan-scout lod0 three-quarter flat-min in QuickJS: IoU %.4f, mean colour diff %.2f, covered %.0f, render %.0f ms\n", rr.Iou, rr.Diff, rr.Covered, rr.Ms)
+		bv, err := vm.Call("runBaseQJS", readText("json/romulan-scout.lod0.json"), readText("expected.json"),
+			readText("palettes/palettes.json"), refHex("renders/romulan-scout/lod0/three-quarter.base.png"))
+		must(err)
+		var br struct {
+			Iou     float64 `json:"iou"`
+			Diff    float64 `json:"diff"`
+			Covered float64 `json:"covered"`
+			Ms      float64 `json:"ms"`
+		}
+		must(json.Unmarshal([]byte(bv.(string)), &br))
+		check(br.Iou >= 0.97, "base IoU in QuickJS %.4f", br.Iou)
+		check(br.Diff <= 10, "base colour diff in QuickJS %.2f", br.Diff)
+		fmt.Printf("romulan-scout lod0 three-quarter base in QuickJS: IoU %.4f, mean colour diff %.2f, covered %.0f, render %.0f ms\n", br.Iou, br.Diff, br.Covered, br.Ms)
 	}
 
 	// the standalone camera and magnification functions against the engine's vectors, and the shipped mesh path

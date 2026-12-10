@@ -23,6 +23,14 @@ export interface Mesh {
   slots: number[];
   ramps: Record<string, number[][]>;
   glows?: { at: number[]; r: number; colour: number[]; dir: number[] }[];
+  /** base variant: per triangle, the smooth normal of each of its three corners (9 numbers) */
+  cornerNormals?: number[];
+  /** base variant: per triangle, the polygon it fans from (triangles of one polygon share it) */
+  polygon?: number[];
+  /** base variant: per triangle, the group the polygon was made as (smoothing and creases) */
+  group?: number[];
+  /** base variant: per triangle, the cosine of the crease angle of its part */
+  creaseCos?: number[];
 }
 
 export interface Options {
@@ -31,6 +39,12 @@ export interface Options {
   heading: number;
   elevation: number;
   radius?: number;
+  /** "flat" (face normals, the flat-min picture) or "smooth" (the corner normals: the base picture) */
+  shading?: "flat" | "smooth";
+  /** a band of the line colour round each shape that has something behind it (zbuf.go outline) */
+  outline?: boolean;
+  /** a line where two pieces meet or a surface turns past the crease angle (zbuf.go creases) */
+  creases?: boolean;
 }
 
 export interface Picture {
@@ -73,10 +87,11 @@ function clamp8(v: number): number {
   return Math.max(0, Math.min(255, Math.floor(v + 0.5)));
 }
 
-/** Draws the mesh. Returns the picture. */
+/** Draws the mesh. Returns the picture. flat-min is the default: face normals, no outline, no creases. */
 export function render(mesh: Mesh, opt: Options): Picture {
   const W = opt.W, H = opt.H;
   const V = mesh.vertices, T = mesh.triangles, N = mesh.normals;
+  const smooth = opt.shading === "smooth" && !!mesh.cornerNormals;
   let radius = opt.radius ?? 0;
   if (!radius) {
     radius = 1e-3;
@@ -100,7 +115,8 @@ export function render(mesh: Mesh, opt: Options): Picture {
 
   const n = W * H;
   const zb: number[] = new Array(n), col: (number[] | null)[] = new Array(n);
-  for (let i = 0; i < n; i++) { zb[i] = -1e30; col[i] = null; }
+  const fidPoly: number[] = new Array(n), fidTri: number[] = new Array(n);
+  for (let i = 0; i < n; i++) { zb[i] = -1e30; col[i] = null; fidPoly[i] = -1; fidTri[i] = -1; }
   const bandsOf: Record<string, number[][]> = {};
   const nt = Math.floor(T.length / 3);
   for (let t = 0; t < nt; t++) {
@@ -113,9 +129,15 @@ export function render(mesh: Mesh, opt: Options): Picture {
     const slot = String(mesh.slots[t]);
     let bs = bandsOf[slot];
     if (!bs) { bs = bands(mesh.ramps[slot]); bandsOf[slot] = bs; }
-    const nl = (nx * light[0] + ny * light[1] + nz * light[2]) / Math.sqrt(nx * nx + ny * ny + nz * nz + 1e-12);
-    const band = Math.max(0, Math.min(16, Math.floor((nl - 0.66) * 12.8 + 0.5) + 8));
-    const cc = bs[band];
+    const poly = mesh.polygon ? mesh.polygon[t] : t;
+    // the normal at each corner: the face normal (flat) or the smooth corner normal
+    const cn = smooth ? mesh.cornerNormals! : null;
+    const flatBand = (ax: number, ay: number, az: number): number => {
+      const nl = (ax * light[0] + ay * light[1] + az * light[2]) / Math.sqrt(ax * ax + ay * ay + az * az + 1e-12);
+      return Math.max(0, Math.min(16, Math.floor((nl - 0.66) * 12.8 + 0.5) + 8));
+    };
+    const band0 = flatBand(nx, ny, nz);
+    const cc = bs[band0];
     const colour = [clamp8(cc[0]), clamp8(cc[1]), clamp8(cc[2])];
 
     const z0 = sz[a], z1 = sz[b], z2 = sz[c];
@@ -138,12 +160,23 @@ export function render(mesh: Mesh, opt: Options): Picture {
           const i = row + x;
           if (z > zb[i]) {
             zb[i] = z;
-            col[i] = colour;
+            fidPoly[i] = poly;
+            fidTri[i] = t;
+            if (cn) {
+              const ix = interp(cn, t, w0, w1, w2);
+              const band = flatBand(ix[0], ix[1], ix[2]);
+              col[i] = [clamp8(bs[band][0]), clamp8(bs[band][1]), clamp8(bs[band][2])];
+            } else {
+              col[i] = colour;
+            }
           }
         }
       }
     }
   }
+
+  if (opt.outline) outlineBand(W, H, zb, fidPoly, fidTri, col, 3.5 / s, mesh);
+  if (opt.creases) creaseLines(W, H, zb, fidPoly, fidTri, col, 2.5 / s, mesh, bandsOf);
 
   // to bytes: covered pixels are opaque
   const rgba: number[] = new Array(4 * n);
@@ -202,4 +235,109 @@ export function render(mesh: Mesh, opt: Options): Picture {
     }
   }
   return { w: W, h: H, rgba };
+}
+
+// the smooth normal at a point of a triangle: the corner normals weighted by the barycentric weights
+function interp(cn: number[], t: number, w0: number, w1: number, w2: number): number[] {
+  const o = 9 * t;
+  return [
+    w0 * cn[o] + w1 * cn[o + 3] + w2 * cn[o + 6],
+    w0 * cn[o + 1] + w1 * cn[o + 4] + w2 * cn[o + 7],
+    w0 * cn[o + 2] + w1 * cn[o + 5] + w2 * cn[o + 8],
+  ];
+}
+
+// The outline (zbuf.go outline): a band of the slot's line colour round each shape that has something farther behind it,
+// judged against the slope of the surface so a smooth shell draws no outline. Band of one pixel, as at 1x.
+function outlineBand(W: number, H: number, zb: number[], fidPoly: number[], fidTri: number[], col: (number[] | null)[],
+  T: number, mesh: Mesh): void {
+  const drawn = (i: number): boolean => fidPoly[i] >= 0;
+  const edge: number[] = [];
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      const f = fidPoly[i];
+      if (f < 0) continue;
+      if (x === 0 || y === 0 || x === W - 1 || y === H - 1) { edge.push(i); continue; }
+      const z = zb[i];
+      for (const d of [-1, 1, -W, W]) {
+        const q = i + d;
+        const fq = fidPoly[q];
+        if (fq < 0) { edge.push(i); break; }
+        if (fq === f) continue;
+        let g = 0;
+        const p = i - d;
+        if (drawn(p)) {
+          g = z - zb[p];
+          if (g > 8 * T || g < -8 * T) g = 0;
+        }
+        const ag = Math.abs(g);
+        if (z + g - zb[q] > T + 0.5 * ag) { edge.push(i); break; }
+      }
+    }
+  }
+  const stampZ: number[] = new Array(W * H).fill(-1e30);
+  const stampC: (number[] | null)[] = new Array(W * H).fill(null);
+  const band = 1, rr = band * band + 1;
+  for (const i of edge) {
+    const y = Math.floor(i / W), x = i % W;
+    const z = zb[i];
+    const rim = mesh.ramps[String(mesh.slots[fidTri[i]])][3];
+    for (let dy = -band; dy <= band; dy++) {
+      const py = y + dy;
+      if (py < 0 || py >= H) continue;
+      for (let dx = -band; dx <= band; dx++) {
+        if (dx * dx + dy * dy > rr) continue;
+        const px = x + dx;
+        if (px < 0 || px >= W) continue;
+        const p = py * W + px;
+        const d = Math.max(Math.abs(dx), Math.abs(dy));
+        if (d === 0) continue;
+        if (drawn(p) && z - zb[p] <= T * d) continue; // not behind this shape
+        if (z > stampZ[p]) { stampZ[p] = z; stampC[p] = rim; }
+      }
+    }
+  }
+  for (let i = 0; i < W * H; i++) {
+    if (stampC[i]) col[i] = stampC[i];
+  }
+}
+
+// The creases (zbuf.go creases): a line where two pieces meet, and where a surface turns past the part's crease angle at
+// about the same depth. The line is the slot's shadow colour times 0.55.
+function creaseLines(W: number, H: number, zb: number[], fidPoly: number[], fidTri: number[], col: (number[] | null)[],
+  T: number, mesh: Mesh, bandsOf: Record<string, number[][]>): void {
+  const crease = (t: number): number[] => {
+    const sh = mesh.ramps[String(mesh.slots[t])][2];
+    return [clamp8(sh[0] * 0.55), clamp8(sh[1] * 0.55), clamp8(sh[2] * 0.55)];
+  };
+  for (let y = 1; y < H - 1; y++) {
+    for (let x = 1; x < W - 1; x++) {
+      const i = y * W + x;
+      const f = fidPoly[i];
+      if (f < 0) continue;
+      for (const d of [1, W]) {
+        const j = i + d;
+        const g = fidPoly[j];
+        if (g < 0 || g === f) continue;
+        let slope = 0;
+        const p = i - d;
+        if (fidPoly[p] >= 0) {
+          slope = Math.abs(zb[i] - zb[p]);
+          if (slope > 8 * T) slope = 0;
+        }
+        const dz = Math.abs(zb[i] - zb[j]);
+        if (dz > T + 1.5 * slope) continue;
+        const ta = fidTri[i], tb = fidTri[j];
+        const na = [mesh.normals[3 * ta], mesh.normals[3 * ta + 1], mesh.normals[3 * ta + 2]];
+        const nb = [mesh.normals[3 * tb], mesh.normals[3 * tb + 1], mesh.normals[3 * tb + 2]];
+        const ga = mesh.group ? mesh.group[ta] : 0, gb = mesh.group ? mesh.group[tb] : 0;
+        const cosA = mesh.creaseCos ? mesh.creaseCos[ta] : -1;
+        if (ga !== gb || na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2] < cosA) {
+          col[i] = crease(ta);
+          break;
+        }
+      }
+    }
+  }
 }
