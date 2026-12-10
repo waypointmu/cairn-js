@@ -90,10 +90,15 @@ func main() {
 	must(err)
 	_, err = vm.Eval(driver, quickjs.EvalGlobal)
 	must(err)
+	camera := bundleFile(filepath.Join(repo, "tests", "camera.ts"), "C")
+	_, err = vm.Eval(camera, quickjs.EvalGlobal)
+	must(err)
 	golden := bundleFile(filepath.Join(repo, "tests", "golden.ts"), "G")
 	_, err = vm.Eval(golden, quickjs.EvalGlobal)
 	must(err)
-	_, err = vm.Eval("function runRaster(a,b,c,d){ return G.runGolden(a,b,c,hexBytes(d)); }", quickjs.EvalGlobal)
+	_, err = vm.Eval("function runRaster(a,b,c,d){ return G.runGolden(a,b,c,hexBytes(d)); }"+
+		"function runCameraQJS(a,b){ return C.runCamera(a,b); }"+
+		"function runShippedQJS(h){ return G.runShipped(hexBytes(h)); }", quickjs.EvalGlobal)
 	must(err)
 
 	callRun := func(hexs, op, arg string) (run, time.Duration) {
@@ -230,6 +235,42 @@ func main() {
 		check(rr.Iou >= 0.97, "raster IoU in QuickJS %.4f", rr.Iou)
 		check(rr.Diff <= 10, "raster colour diff in QuickJS %.2f", rr.Diff)
 		fmt.Printf("romulan-scout lod0 three-quarter flat-min in QuickJS: IoU %.4f, mean colour diff %.2f, covered %.0f, render %.0f ms\n", rr.Iou, rr.Diff, rr.Covered, rr.Ms)
+	}
+
+	// the standalone camera and magnification functions against the engine's vectors, and the shipped mesh path
+	{
+		vdir := filepath.Join(repo, "tests", "vectors", "camera")
+		camText, err := os.ReadFile(filepath.Join(vdir, "camera_vectors.json"))
+		must(err)
+		magText, err := os.ReadFile(filepath.Join(vdir, "magnify_vectors.json"))
+		must(err)
+		v, err := vm.Call("runCameraQJS", string(camText), string(magText))
+		must(err)
+		var cr struct {
+			Checks   int      `json:"checks"`
+			Failures []string `json:"failures"`
+		}
+		must(json.Unmarshal([]byte(v.(string)), &cr))
+		for _, f := range cr.Failures {
+			check(false, "camera in QuickJS: %s", f)
+		}
+		checks += cr.Checks - len(cr.Failures) // counted by the JS side; failures above are already in fails
+		fmt.Printf("camera in QuickJS: %d checks, %d failed\n", cr.Checks, len(cr.Failures))
+		shipped, err := os.ReadFile(filepath.Join(os.Getenv("M3B_VECTORS_DIR"), "solid-intrepid.m3b"))
+		if err != nil {
+			shipped, err = os.ReadFile(filepath.Join(vec, "solid-intrepid.m3b"))
+			must(err)
+		}
+		v, err = vm.Call("runShippedQJS", hex.EncodeToString(shipped))
+		must(err)
+		var sh struct {
+			Covered  int `json:"covered"`
+			Glows    int `json:"glows"`
+		}
+		must(json.Unmarshal([]byte(v.(string)), &sh))
+		check(sh.Covered == 886, "shipped covered %d, want 886", sh.Covered)
+		check(sh.Glows == 7, "shipped lights %d, want 7", sh.Glows)
+		fmt.Printf("shipped path in QuickJS: %d covered pixels, %d glows\n", sh.Covered, sh.Glows)
 	}
 
 	fmt.Printf("qjs m3b: %d checks, %d failed\n", checks, fails)

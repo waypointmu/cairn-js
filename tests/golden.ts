@@ -2,7 +2,7 @@
 // The golden flat-min check of src/mesh_raster.ts, shared by tests/mesh_raster.mjs (node) and the QuickJS harness
 // (tests/qjs): the same inputs, the same metric, so both runtimes give the same numbers. Reads nothing itself: the
 // caller passes the file texts and the reference picture's bytes.
-import { inflate } from "../src/m3b.ts";
+import { inflate, parse } from "../src/m3b.ts";
 import { render } from "../src/mesh_raster.ts";
 import type { Mesh, Picture } from "../src/mesh_raster.ts";
 
@@ -113,4 +113,42 @@ export function runGolden(latText: string, expText: string, palText: string, ref
     return { heading: h, iou: s.iou, diff: s.diff };
   });
   return JSON.stringify({ size: [ref.w, ref.h], iou: r.iou, diff: r.diff, covered: r.covered, ms, controls });
+}
+
+/**
+ * The shipped path: solid-intrepid's own level 0 mesh from an .m3b (quantised positions, per-vertex slot), with face
+ * normals computed from the positions, drawn at the golden camera. The count of covered pixels and the lights.
+ */
+export function runShipped(bytes: Uint8Array): string {
+  const f = parse(bytes);
+  const mr = f.mesh(-1);
+  if (!mr) throw new Error("no mesh");
+  const names: string[] = f.manifest.slots ?? [];
+  const mesh: Mesh = { vertices: [], triangles: [], normals: [], slots: [], ramps: {}, glows: [] };
+  const P = mr.positions, I = mr.indices;
+  for (const x of P) mesh.vertices.push(x);
+  const ownRamps: Record<string, number[][]> = ((mr.ramps as any)[""] ?? {});
+  names.forEach((name, s) => {
+    const r = ownRamps[name];
+    if (r) mesh.ramps[String(s)] = r as number[][];
+  });
+  for (let t = 0; t < I.length / 3; t++) {
+    const a = I[3 * t], b = I[3 * t + 1], c = I[3 * t + 2];
+    mesh.triangles.push(a, b, c);
+    const ux = P[3 * b] - P[3 * a], uy = P[3 * b + 1] - P[3 * a + 1], uz = P[3 * b + 2] - P[3 * a + 2];
+    const vx = P[3 * c] - P[3 * a], vy = P[3 * c + 1] - P[3 * a + 1], vz = P[3 * c + 2] - P[3 * a + 2];
+    mesh.normals.push(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+    mesh.slots.push(mr.slot[a]);
+  }
+  const own: Record<string, number[]> = ((mr.colours as any)[""] ?? {});
+  for (const g of mr.glows as any[]) {
+    let col: number[];
+    if (g.colour.charAt(0) === "@") col = own[g.colour.slice(1)] ?? [159, 216, 255];
+    else col = hexRGB(g.colour);
+    mesh.glows!.push({ at: g.at, r: g.r, dir: g.dir, colour: col });
+  }
+  const img = render(mesh, { W: 96, H: 72, heading: 38, elevation: 22 });
+  let covered = 0;
+  for (let i = 0; i < 96 * 72; i++) if (img.rgba[4 * i + 3] > 0) covered++;
+  return JSON.stringify({ covered, glows: mesh.glows!.length, triangles: mesh.triangles.length / 3 });
 }
