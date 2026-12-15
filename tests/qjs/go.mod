@@ -13,3 +13,5 @@ require (
 	github.com/klauspost/compress v1.20.5 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 )
+
+replace github.com/go-quickjs/go-quickjs => github.com/itsnotyoutoday/go-quickjs v0.0.0-20261215134331-b22b75c936a3
