@@ -14,4 +14,4 @@ require (
 	golang.org/x/sys v0.49.0 // indirect
 )
 
-replace github.com/go-quickjs/go-quickjs => github.com/itsnotyoutoday/go-quickjs v0.0.0-20261215164056-7968b251e2c4
+replace github.com/go-quickjs/go-quickjs => github.com/itsnotyoutoday/go-quickjs v0.0.0-20261215172623-78a207193993
