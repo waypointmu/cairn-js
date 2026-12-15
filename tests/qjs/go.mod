@@ -5,18 +5,11 @@ go 1.27
 
 require (
 	github.com/evanw/esbuild v0.28.2
-	modernc.org/quickjs v0.28.0
+	github.com/go-quickjs/go-quickjs v0.48.0
 )
 
 require (
-	github.com/dustin/go-humanize v1.1.0 // indirect
-	github.com/google/uuid v1.6.0 // indirect
-	github.com/mattn/go-isatty v0.0.24 // indirect
-	github.com/ncruces/go-strftime v1.1.0 // indirect
-	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+	github.com/go-quickjs/go-intl v0.11.0 // indirect
+	github.com/klauspost/compress v1.20.5 // indirect
 	golang.org/x/sys v0.49.0 // indirect
-	modernc.org/libc v1.83.0 // indirect
-	modernc.org/libquickjs v0.16.0 // indirect
-	modernc.org/mathutil v1.7.1 // indirect
-	modernc.org/memory v1.13.1 // indirect
 )

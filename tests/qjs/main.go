@@ -1,4 +1,4 @@
-// Command qjsm3b runs cairn-js's .m3b reader (src/m3b.ts, bundled here with esbuild) inside modernc.org/quickjs,
+// Command qjsm3b runs cairn-js's .m3b reader (src/m3b.ts, bundled here with esbuild) inside go-quickjs,
 // the engine's JavaScript runtime, and checks it against the shared vectors.
 package main
 
@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/evanw/esbuild/pkg/api"
-	"modernc.org/quickjs"
+	quickjs "github.com/go-quickjs/go-quickjs"
 )
 
 const driver = `
@@ -49,6 +49,28 @@ function run(hex, op, arg) {
 }
 `
 
+// vmT is the small Eval/Call surface this harness uses, over a go-quickjs runtime.
+type vmT struct{ rt *quickjs.Runtime }
+
+func (v *vmT) Eval(src string) (any, error) { _, err := v.rt.Eval(src); return nil, err }
+
+// Call calls the global function fn and decodes its result (here always a string).
+func (v *vmT) Call(fn string, args ...any) (any, error) {
+	f, err := v.rt.Get(fn)
+	if err != nil {
+		return nil, err
+	}
+	r, err := f.Call(args...)
+	if err != nil {
+		return nil, err
+	}
+	var out any
+	if err := r.Decode(&out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func must(err error) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -83,23 +105,23 @@ func main() {
 	src := filepath.Join(repo, "src", "m3b.ts")
 	script := bundle(src)
 
-	vm, err := quickjs.NewVM()
+	var err error
+	vm := &vmT{rt: quickjs.New()}
+	defer vm.rt.Close()
+	_, err = vm.Eval(script)
 	must(err)
-	defer vm.Close()
-	_, err = vm.Eval(script, quickjs.EvalGlobal)
-	must(err)
-	_, err = vm.Eval(driver, quickjs.EvalGlobal)
+	_, err = vm.Eval(driver)
 	must(err)
 	camera := bundleFile(filepath.Join(repo, "tests", "camera.ts"), "C")
-	_, err = vm.Eval(camera, quickjs.EvalGlobal)
+	_, err = vm.Eval(camera)
 	must(err)
 	golden := bundleFile(filepath.Join(repo, "tests", "golden.ts"), "G")
-	_, err = vm.Eval(golden, quickjs.EvalGlobal)
+	_, err = vm.Eval(golden)
 	must(err)
 	_, err = vm.Eval("function runRaster(a,b,c,d){ return G.runGolden(a,b,c,hexBytes(d)); }"+
 		"function runCameraQJS(a,b){ return C.runCamera(a,b); }"+
 		"function runBaseQJS(a,b,c,d){ return G.runGoldenBase(a,b,c,hexBytes(d)); }"+
-		"function runShippedQJS(h){ return G.runShipped(hexBytes(h)); }", quickjs.EvalGlobal)
+		"function runShippedQJS(h){ return G.runShipped(hexBytes(h)); }")
 	must(err)
 
 	callRun := func(hexs, op, arg string) (run, time.Duration) {
