@@ -197,7 +197,7 @@ export class Element {
         const style: Record<string, any> = {};
         for (const sk of Object.keys(v || {})) {
           const sv = v[sk];
-          if (sv instanceof Computed || (typeof sv === "string" && /^(gmcp|data|var|cmcp):/.test(sv))) {
+          if (sv instanceof Computed || (typeof sv === "string" && /^(gmcp|data|var):/.test(sv))) {
             bindProp(sk === "fill" || sk === "color" ? sk : "style_" + sk, sv); // computed styles bind a prop the widget has
           } else {
             style[sk] = sv;
@@ -256,7 +256,7 @@ export class Element {
     return this;
   }
 
-  /** Binds a property to live data ("gmcp:Char.Vitals.hp", "data:ops.target", "var:x", "cmcp:...")
+  /** Binds a property to live data ("gmcp:Char.Vitals.hp", "data:ops.target", "var:x")
    * or a computed value; it is evaluated natively whenever the data changes. */
   bind(prop: string, source: string | Computed): this {
     let uiProp = prop === "items" ? this._map.items || "rows" : this._map[prop] || prop;
