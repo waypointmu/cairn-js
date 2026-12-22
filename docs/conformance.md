@@ -59,7 +59,7 @@ Rules checked: **88**. Conform: **56**. Degrade as specified: **6**. Divergent: 
 
 | # | Rule | Status | Evidence |
 |---|---|---|---|
-| 10.1 | A cairn version fixes the names, arguments and behaviour of its modules | conforms | `cairn.version` is `"0.9.6"` (`src/version.ts`, semver). Test: "cairn.version is semver". The cairn version changes with the library (docs/abi.md). |
+| 10.1 | A cairn version fixes the names, arguments and behaviour of its modules | conforms | `cairn.version` is `"0.9.7"` (`src/version.ts`, semver). Test: "cairn.version is semver". The cairn version changes with the library (docs/abi.md). |
 | 10.2 | Clients should use cairn | not applicable | A suggestion, not a requirement on the library. |
 | 10.3 | A port keeps the module names, arguments and behaviour of the interface version | conforms | `hosts/cairn.wpmu.js` is the only host file. The names of 3.2.4, and of `cairn.anim` in 3.2.17, all exist (test: "every cairn.anim name exists"). |
 | 10.4 | A port binds to the client's ABI and declares the ABI version it was built against | conforms | The library declares the ABI version it needs (`cairn.abi` and `abiVersion`, 18) and checks the host's `abi.version` at load, before any module calls the host (`src/version.ts`). A mismatch throws `CairnError` `ABI_MISMATCH` with reason `abi_mismatch`. The engine requirement is in `manifest.json` (`requires.engine`, `>=0.1.0-beta9`), which the host checks at load. Tests: "cairn.abi is the ABI version the library needs", "the bundle carries one ABI version line", and the load of a bundle with `version: 2`, which is refused. |
@@ -154,7 +154,7 @@ Rules checked: **88**. Conform: **56**. Degrade as specified: **6**. Divergent: 
 Each one needs host (Go) work or a spec decision. Where the library side is done, the entry says what the host still does.
 
 - **L1. Reporting (3.3.11). Done on the library side.** Degraded widgets and the animation fallback are reported through `abi.gmcp.supportReport` (10.8, 10.11, 17.35). The host forwards the report as `GNext.Support.Report`.
-- **L2. Versions. Done on the library side.** `cairn.version` `0.9.6`, `cairn.abi` 18, and the load-time `ABI_MISMATCH` check (10.1, 10.4). The engine requirement is in `manifest.json`; the host checks it at load. The rule is in docs/abi.md.
+- **L2. Versions. Done on the library side.** `cairn.version` `0.9.7`, `cairn.abi` 18, and the load-time `ABI_MISMATCH` check (10.1, 10.4). The engine requirement is in `manifest.json`; the host checks it at load. The rule is in docs/abi.md.
 - **L3. States. Done on the library side.** `el.state` exists. Down, focus and selected have no effect until the host applies them (17.3). Hover is emulated; the host draws states when `abi.el.setState` is present.
 - **L4. Triggers and change hooks. Library side done.** The library subscribes to `change`, `show` and `hide` when the host lists them (17.4, 17.6). Host work: the layout `on` triggers and `on-change` run in the host.
 - **L5. Reduced motion. Library side done.** `cairn.reducedMotion()` reads the host's info; when true, tweens and effects complete at once (17.27). Host work: the info field `reducedMotion`.
@@ -203,3 +203,25 @@ Added with `cairn.layout` (docs/layout.md). Rows marked **proposal** test gramma
 | A7 | Palettes chosen by a bound value, `@color.x` tokens (**proposal**) | conforms | `Palette`; `full`, `edge` and `off` (vectors `palette-*`). |
 | A9 | Compiled layouts, native/compiled/parsed loading (**proposal**) | conforms | `loadSource`, `parseXML`, `sourceFnv` (`tests/xml.mjs`). |
 | A11 | Text templates and filters, `Nav:active`, `when-in` (**proposal**) | conforms / degrades | Native `computed` when the host's expression language has the functions, else script (`feature template`); vectors `template-native`, `template-base-host`, `template-degraded`, `template-actions`, `animate-when-in*`, `nav-active`; `tests/xml.mjs` e20 to e24. One difference from the paper text: an unknown filter leaves the attribute fixed (the reference compiler), not a load error. |
+
+
+## Parity with cairn-lua (0.9.7)
+
+The same public names in both libraries is the rule (see cairn-lua `docs/conformance.md`,
+"Divergences from cairn-js"). Checked against cairn-lua 0.9.11:
+
+- **`cairn.batch(fn)`** is new in 0.9.7. It runs `fn` and sends the changes it queued as one patch per
+  tree when the outermost batch ends (batches nest; a throw still sends what was queued), as
+  cairn-lua's does. `wm.batch(fn)` is the same call. Without it, JavaScript sends at the end of the
+  turn. Test: `tests/behaviour.mjs`, "cairn.batch".
+- **`cairn.reducedMotion()`** is in both libraries (cairn-lua gained it in 0.9.11) and both complete a
+  tween or an effect at once under it.
+- **Still only in cairn-lua**: the host services `client`, `log`, `fs`, `timer`, `game`, `command`,
+  `overlay`, `scope`/`Scope` and `native` (the Lua host has no `wpmu.*` global to call
+  directly; a JavaScript package calls `wpmu.log`, `wpmu.timer`, `wpmu.fs` itself), `svg`, and the
+  top-level aliases `cairn.tween`, `cairn.effect`, `cairn.sequence`, `cairn.parallel`, `cairn.ease`,
+  `cairn.EASINGS`, `cairn.EFFECTS`, `cairn.AnimHandle` (cairn-js exports the same names as ES module
+  exports of the entry and as `cairn.anim.*`).
+- **Still only in cairn-js**: `cairn.abi` and `requiresEngine` (the JavaScript host ABI is an integer
+  checked at load; the Lua host has none), and the type-only exports (`Off`, `UIEvent`, `Length`,
+  `Size`, `Child`).

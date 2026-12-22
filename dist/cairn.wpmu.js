@@ -211,7 +211,7 @@ var CairnUnsupported = class extends CairnError {
 };
 
 // src/version.ts
-var version = "0.9.6";
+var version = "0.9.7";
 var abiVersion = 18;
 var requiresEngine = ">=0.1.0-beta9";
 if (abi.version !== abiVersion) {
@@ -615,6 +615,16 @@ function queue(tree, ...ps) {
   if (!scheduled) {
     scheduled = true;
     queueMicrotask(flush);
+  }
+}
+var batchDepth = 0;
+function batch(fn) {
+  batchDepth++;
+  try {
+    fn();
+  } finally {
+    batchDepth--;
+    if (batchDepth === 0) flush();
   }
 }
 function flush() {
@@ -1715,8 +1725,7 @@ var WindowManager = class {
   }
   /** Runs fn and sends its changes as one batch now (every handler already is one). */
   batch(fn) {
-    fn();
-    flush();
+    batch(fn);
   }
 };
 var wm = new WindowManager();
@@ -5850,6 +5859,7 @@ var api = {
   themes,
   workspace,
   from,
+  batch,
   flush,
   Element,
   Container,
@@ -5909,6 +5919,7 @@ export {
   Workspace,
   abiVersion,
   anim,
+  batch,
   computed,
   data,
   ease,

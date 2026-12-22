@@ -10,7 +10,7 @@ The cairn version of this build (semver). It changes with the library.
 
 
 ```ts
-export const version = "0.9.6";
+export const version = "0.9.7";
 ```
 
 ## `abiVersion`

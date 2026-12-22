@@ -2,7 +2,7 @@
 // wm: The WindowManager, one per world, and the shared wm instance.
 
 import { abi } from "./host";
-import { Handler, Off, UIEvent, flush, hooks, registry } from "./core";
+import { Handler, Off, UIEvent, batch, flush, hooks, registry } from "./core";
 import { Child, Element } from "./element";
 import { Screen } from "./screen";
 import { Theme } from "./theme";
@@ -129,8 +129,7 @@ export class WindowManager {
 
   /** Runs fn and sends its changes as one batch now (every handler already is one). */
   batch(fn: () => void): void {
-    fn();
-    flush();
+    batch(fn);
   }
 }
 

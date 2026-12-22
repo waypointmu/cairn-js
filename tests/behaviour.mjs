@@ -290,10 +290,10 @@ async function loadCairn(host) {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 // --- L2: the version, the ABI version, the manifest, and the load-time ABI check
-assert.equal(globalThis.wpmu.ui.version, "0.9.6", "cairn.version is semver");
+assert.equal(globalThis.wpmu.ui.version, "0.9.7", "cairn.version is semver");
 assert.equal(globalThis.wpmu.ui.abi, 18, "cairn.abi is the ABI version the library needs");
 const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-assert.deepEqual(manifest, { id: "cairn", version: "0.9.6", abi: 18, requires: { engine: ">=0.1.0-beta9" } }, "the library record states the engine it needs");
+assert.deepEqual(manifest, { id: "cairn", version: "0.9.7", abi: 18, requires: { engine: ">=0.1.0-beta9" } }, "the library record states the engine it needs");
 {
   // A bundle whose ABI declares another version is refused at load, with reason abi_mismatch.
   const src = readFileSync(new URL("../dist/cairn.wpmu.js", import.meta.url), "utf8");
@@ -303,6 +303,27 @@ assert.deepEqual(manifest, { id: "cairn", version: "0.9.6", abi: 18, requires: {
   globalThis.wpmu = makeHost().host;
   await assert.rejects(import("data:text/javascript," + encodeURIComponent(other)), (e) => e.name === "CairnError" && e.code === "ABI_MISMATCH" && e.reason === "abi_mismatch");
   globalThis.wpmu = saved;
+}
+
+// --- cairn.batch: the changes made inside go out as one patch per tree when the outermost batch ends (the twin of cairn-lua's cairn.batch)
+{
+  const H = makeHost();
+  const c = await loadCairn(H.host);
+  const a = c.Label({ text: "a" });
+  const b = c.Label({ text: "b" });
+  for (const e of [a, b]) { e._node(); e._mount("TBATCH"); }
+  const sent = () => H.calls.filter((x) => x[0] === "wm.patch");
+  const before = sent().length;
+  c.batch(() => {
+    a.text = "a2";
+    c.batch(() => { b.text = "b2"; });
+    assert.equal(sent().length, before, "nothing is sent inside a batch, nested or not");
+  });
+  assert.equal(sent().length, before + 1, "the outermost batch sends one patch call for the tree, at once");
+  assert.equal(sent().at(-1)[1][1].length >= 2, true, "both changes are in it");
+  assert.throws(() => c.batch(() => { a.text = "a3"; throw new Error("boom"); }), /boom/);
+  assert.equal(sent().length, before + 2, "a throw still sends what was queued");
+  assert.equal(typeof c.wm.batch, "function", "wm.batch stays");
 }
 
 // --- L3: element states on a host without state support: hover is emulated from hover and leave
