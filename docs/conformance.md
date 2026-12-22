@@ -259,6 +259,6 @@ Done means both libraries offer the capability under the same name. Counted by g
 | 20 | `cairn.overlay` | done (JS 0.9.9; a floating window, as in Lua on this host) |
 | 21 | `cairn.scope` and contained code | done (JS 0.9.9; JavaScript cannot contain code, so `contain` raises `UNSUPPORTED` and `contain = false` owns and releases what the scope made) |
 | 22 | `cairn.native`, `cairn.svg` | done (JS 0.9.9; `native` raises `UNSUPPORTED` where the client has no installer a script can reach) |
-| 23 | the pass-through groups: `store`, `triggers`, `line`, `session`, `sessions`, `gmcp`, `events`, `perm`, `worlds`, `screens`, `bar`, `menu`, `arrangement`, `exec`, `dialog`, `target`, `raw` | done (both 0.9.9 and 0.9.13) |
+| 23 | the pass-through groups: `store`, `triggers`, `line`, `session`, `sessions`, `gmcp`, `msdp`, `events`, `perm`, `worlds`, `screens`, `bar`, `menu`, `arrangement`, `exec`, `dialog`, `target`, `raw` | done (both 0.9.9 and 0.9.13) |
 
 22 of 23 done, 1 with a written reason (`cairn.abi`), no gaps.

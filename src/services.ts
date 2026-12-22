@@ -87,6 +87,9 @@ export const timer = {
 export interface Abilities {
   files: boolean; timers: boolean; lines: boolean; prompt: boolean; input: boolean; connection: boolean;
   send: boolean; feed: boolean; commands: boolean; overlay: boolean; drop: boolean; load: boolean; contain: boolean;
+  /** The pass-through groups: whether the host has them. */
+  store: boolean; triggers: boolean; gmcp: boolean; msdp: boolean; events: boolean; session: boolean; perm: boolean;
+  worlds: boolean; screens: boolean; bar: boolean; menu: boolean; arrangement: boolean; exec: boolean; dialog: boolean; target: boolean;
 }
 
 /** What `client.info()` returns. */
@@ -111,6 +114,21 @@ function abilities(): Abilities {
     drop: abi.drop !== undefined,
     load: code !== undefined && code.load !== undefined,
     contain: code !== undefined && code.load !== undefined && code.contain === true,
+    store: abi.store !== undefined,
+    triggers: abi.triggers !== undefined,
+    gmcp: abi.gmcp?.on !== undefined,
+    msdp: abi.msdp?.on !== undefined,
+    events: abi.events?.on !== undefined,
+    session: abi.session !== undefined,
+    perm: abi.perm !== undefined,
+    worlds: abi.worlds?.list !== undefined,
+    screens: abi.screens?.register !== undefined,
+    bar: abi.bar?.set !== undefined,
+    menu: abi.menu?.section?.set !== undefined,
+    arrangement: abi.arrangement?.get !== undefined,
+    exec: abi.exec?.run !== undefined,
+    dialog: abi.dialog !== undefined,
+    target: abi.target !== undefined,
   };
 }
 
@@ -494,6 +512,18 @@ export const gmcp = {
     /** Removes this package's entry. */
     remove(entry: string): void { need(abi.gmcp.supports, "gmcp.supports.remove", "gmcp").remove(entry); },
   },
+};
+
+/** MSDP: the variables the game reports (`wpmu.msdp`; the permission `gmcp:MSDP`). */
+export const msdp = {
+  /** Calls `fn(name, value)` for every variable the game reports. @returns A handle for `off`. */
+  on(fn: (name: string, value: unknown) => void): number { return need(abi.msdp, "msdp.on", "msdp").on(fn); },
+  /** Ends a listener made by `on`. */
+  off(handle: number): void { need(abi.msdp, "msdp.off", "msdp").off(handle); },
+  /** The latest value of a variable, or with no name an object of all of them. */
+  get(name?: string): unknown { return need(abi.msdp, "msdp.get", "msdp").get(name); },
+  /** Sends one variable to the game. */
+  send(name: string, value?: unknown): void { need(abi.msdp, "msdp.send", "msdp").send(name, value); },
 };
 
 /** The client's event bus (`wpmu.events`): `world.opened`, `world.connected` and the rest the host names. */

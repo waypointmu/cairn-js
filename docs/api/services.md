@@ -197,6 +197,17 @@ current value; `supports.add(entry)` asks the game to send a package (it needs t
 export const gmcp = {
 ```
 
+## `msdp`
+
+*const*
+
+MSDP: the variables the game reports (`wpmu.msdp`; the permission `gmcp:MSDP`).
+
+
+```ts
+export const msdp = {
+```
+
 ## `events`
 
 *const*

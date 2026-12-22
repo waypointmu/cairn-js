@@ -22,6 +22,7 @@ the JavaScript forms and where they differ. Full signatures are in the [API refe
 | `cairn.command.add/remove` | a word the player types, handled by the client | an alias trigger |
 | `cairn.session.*`, `cairn.sessions.*` | game type, character, capture, other worlds' sessions | `wpmu.session.*`, `wpmu.sessions.*` |
 | `cairn.gmcp.on/off/get/tree/replayed`, `.supports.add/remove` | GMCP | `wpmu.gmcp.*` |
+| `cairn.msdp.on/off/get/send` | MSDP variables | `wpmu.msdp.*` |
 | `cairn.events.on/off` | the client's event bus | `wpmu.events.*` |
 | `cairn.perm.has/request` | permissions | `wpmu.perm.*` |
 | `cairn.worlds.list/get/getField/setField/gplus`, `.fields.register/unregister` | worlds | `wpmu.worlds.*`, `wpmu.world.gplus` |

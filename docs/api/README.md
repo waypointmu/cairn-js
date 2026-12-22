@@ -21,7 +21,7 @@ Generated from the JSDoc in `src/` by `tools/apidoc.py`.
 - [mudart](mudart.md): 9 exported names
 - [report](report.md): 2 exported names
 - [screen](screen.md): 1 exported names
-- [services](services.md): 34 exported names
+- [services](services.md): 35 exported names
 - [template](template.md): 9 exported names
 - [theme](theme.md): 3 exported names
 - [version](version.md): 3 exported names

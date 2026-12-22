@@ -221,6 +221,8 @@ abi.gmcp.get = fn(host.gmcp, "get") ? (...a) => host.gmcp.get(...a) : undefined;
 abi.gmcp.tree = fn(host.gmcp, "tree") ? (...a) => host.gmcp.tree(...a) : undefined;
 abi.gmcp.replayed = fn(host.gmcp, "replayed") ? (...a) => host.gmcp.replayed(...a) : undefined;
 abi.gmcp.supports = optional(host.gmcp?.supports, ["add", "remove"]);
+// msdp: the variables the game reports.
+abi.msdp = optional(host.msdp, ["on", "off", "get", "send"]);
 // events: the client's event bus: on(name, fn).
 abi.events = optional(host.events, ["on", "off"]);
 // perm: has(cap), request(cap, why).

@@ -44,12 +44,13 @@ globalThis.wpmu = {
   screen: { available: () => true, register: rec("screen.register"), show: async () => {}, post: rec("screen.post"), unregister: rec("screen.unregister") },
   exec: { run: async (s) => ({ ok: s.path }) },
   dialog: { available: () => true, readFile: async (p) => ({ p }) },
+  msdp: { on: rec("msdp.on", () => ++seq), off: rec("msdp.off"), get: (n) => ({ n }), send: rec("msdp.send") },
 };
 const cairn = await import(new URL("../dist/cairn.wpmu.js", import.meta.url));
 const code = async (fn) => { try { await fn(); } catch (e) { return e.code; } return null; };
 
 // the names exist
-for (const n of ["client", "fs", "store", "game", "command", "overlay", "scope", "native", "svg", "triggers", "line", "session", "sessions", "gmcp", "events", "perm", "worlds", "screens", "bar", "menu", "arrangement", "exec", "dialog", "target", "raw", "log", "timer"]) {
+for (const n of ["client", "fs", "store", "game", "command", "overlay", "scope", "native", "svg", "triggers", "line", "session", "sessions", "gmcp", "events", "perm", "worlds", "screens", "bar", "menu", "arrangement", "exec", "dialog", "target", "raw", "msdp", "log", "timer"]) {
   assert.ok(cairn[n] !== undefined, `cairn.${n} exists`);
 }
 
@@ -177,6 +178,12 @@ assert.equal(cairn.dialog.available(), true);
 assert.deepEqual(await cairn.dialog.readFile("f"), { p: "f" });
 assert.deepEqual(cairn.target("client/shell:menu"), { address: "client/shell:menu" });
 assert.ok(cairn.raw());
+assert.deepEqual(cairn.msdp.get("X"), { n: "X" });
+cairn.msdp.send("A", 1);
+assert.deepEqual(calls.filter((c) => c[0] === "msdp.send").pop(), ["msdp.send", "A", 1]);
+for (const a of ["store", "triggers", "gmcp", "msdp", "events", "session", "perm", "worlds", "screens", "bar", "menu", "arrangement", "exec", "dialog", "target"]) {
+  assert.equal(cairn.client.can(a), true, "can " + a);
+}
 
 // native: this host has no installer a script can reach
 assert.equal(await code(() => cairn.native.install("mpackage", "x")), "UNSUPPORTED");
