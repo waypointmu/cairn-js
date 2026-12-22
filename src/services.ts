@@ -536,8 +536,11 @@ export const events = {
 
 /** Permissions (`wpmu.perm`). */
 export const perm = {
-  /** Whether a capability is allowed now. */
-  has(capability: string): boolean { return need(abi.perm, "perm.has", "permissions").has(capability) === true; },
+  /** Whether a capability is allowed now. False when the host cannot say (it has no `has`); `request` then asks. */
+  has(capability: string): boolean {
+    const p = need(abi.perm, "perm.has", "permissions");
+    return typeof p.has === "function" && p.has(capability) === true;
+  },
   /** Asks the player for a capability, with the reason shown. @returns true when allowed. */
   request(capability: string, why: string): Promise<boolean> {
     return Promise.resolve(need(abi.perm, "perm.request", "permissions").request(capability, why)).then((r: unknown) => r === true);
