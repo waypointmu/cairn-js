@@ -1044,9 +1044,9 @@ call.
 |---|---|---|
 | `abi.version` | host file | `18` |
 | `abiVersion` | `src/version.ts`; `cairn.abi` | `18` |
-| `version` | `src/version.ts`; `cairn.version` | `"0.9.8"` |
+| `version` | `src/version.ts`; `cairn.version` | `"0.9.9"` |
 | `requiresEngine` | `src/version.ts`; `cairn.requiresEngine` | `">=0.1.0-beta9"` |
-| `manifest.json` | repository root | `{ "version": "0.9.8", "abi": 18, "requires": { "engine": ">=0.1.0-beta9" } }` |
+| `manifest.json` | repository root | `{ "version": "0.9.9", "abi": 18, "requires": { "engine": ">=0.1.0-beta9" } }` |
 
 ---
 
@@ -1058,7 +1058,7 @@ Three numbers describe a build. Each changes for its own reason.
   or its return value, or when an entry is added or removed. It is declared by `version: 18` on the
   `abi` object in the host file. The library checks it at load (`src/version.ts`) with `!==`, and
   refuses the library with `ABI_MISMATCH` (reason `abi_mismatch`) on any other value.
-- **The cairn version** (`version`, semver, `0.9.8`) changes with the library. It does not change the
+- **The cairn version** (`version`, semver, `0.9.9`) changes with the library. It does not change the
   ABI by itself.
 - **The engine requirement** (`requires.engine`, `>=0.1.0-beta9`) is the minimum engine a host must be
   to run the library. It is recorded in `manifest.json`. The integer check is the fast check beneath
@@ -1307,3 +1307,14 @@ The `art` widget: a container with `src` (the drawing's path in the package) and
 (`abi.callback`) as `{tree, node, name: "hit", value}` with `value = {ref, key, value, x, y}`; for a clone from `repeat`,
 also `repeat` (the template's `ref`) and `value` (the row). `x` and `y` are in the drawing's units. Lengths written `"<n>u"` are
 GMCP+ abstract units (a 1200-unit-wide base layout).
+
+## Host services
+
+The groups below are optional and add no required entry: a host that lacks one is still at the ABI version above, and
+the library reports the ability as false and raises `UNSUPPORTED` from the call. They carry the host's own calls through
+unchanged, for the package-facing services of [services.md](services.md): `abi.platform`, `abi.fs`, `abi.store`,
+`abi.triggers`, `abi.line`, `abi.send`, `abi.session`, `abi.sessions`, `abi.gmcp.{on,off,get,tree,replayed,supports}`,
+`abi.events`, `abi.perm`, `abi.worlds`, `abi.world`, `abi.screens`, `abi.bar`, `abi.menu`, `abi.arrangement`,
+`abi.target`, `abi.exec`, `abi.dialog` and `abi.rawUi`. Their shapes are the table in services.md. A port to another
+host provides the ones it can. `install(api)` does not publish the names `bar`, `menu`, `arrangement` and `target`
+on the host's `ui` (WaypointMU's own `wpmu.ui` already has them).

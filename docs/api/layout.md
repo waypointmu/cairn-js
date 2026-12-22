@@ -657,6 +657,43 @@ Loads a layout from whichever form the package has:
 export function loadSource(src: LayoutSource, opts: LayoutOptions = {}): Layout {
 ```
 
+## `SvgElement`
+
+*class*
+
+A script's own SVG on screen, made with `cairn.svg`.
+
+
+```ts
+export class SvgElement extends Element {
+```
+
+### `SvgElement.update`
+
+Shows other SVG text in place of the old. @param svg A whole SVG document. @returns This element.
+
+
+```ts
+update(
+```
+
+## `svg`
+
+*function*
+
+A picture made of SVG text the script has, kept in proportion.
+
+- `props`: The SVG, or `{ svg, alt, ... }` with layout hints.
+- Returns: The element; `update(svg)` changes it.
+```js
+const pic = cairn.svg('<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>');
+```
+- **Degrades:** A label with the alternative text, on a host that cannot show SVG text.
+
+```ts
+export function svg(props: string | Record<string, any>): SvgElement {
+```
+
 ## `defineWidgets`
 
 *function*

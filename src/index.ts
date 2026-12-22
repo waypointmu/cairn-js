@@ -19,7 +19,7 @@ declare function queueMicrotask(fn: () => void): void;
 
 export { Canvas, Frame, Grid, Split, Stack, Tabs } from "./containers";
 export { Off, UIEvent, batch, flush } from "./core";
-export { log, timer } from "./services";
+export { Scope, arrangement, bar, client, command, dialog, events, exec, fs, game, gmcp, line, log, menu, native, overlay, perm, raw, scope, screens, session, sessions, store, target, timer, triggers, worlds } from "./services";
 export { Computed, Verb, computed, data, verb } from "./data";
 export { Child, Container, Element, Length, Size } from "./element";
 export { from } from "./from";
@@ -32,7 +32,7 @@ export { Workspace, WorkspaceSpec, workspace } from "./workspace";
 
 import { Canvas, Frame, Grid, Split, Stack, Tabs } from "./containers";
 import { batch, flush } from "./core";
-import { log, timer } from "./services";
+import { Scope, arrangement, bar, client, command, dialog, events, exec, fs, game, gmcp, line, log, menu, native, overlay, perm, raw, scope, screens, session, sessions, store, target, timer, triggers, worlds } from "./services";
 import { computed, data, verb } from "./data";
 import { Container, Element } from "./element";
 import { from } from "./from";
@@ -63,12 +63,14 @@ export const features: Record<string, string> = {};
 export { abiVersion, requiresEngine, version } from "./version";
 
 export { layout, mud3d, mudart, xml };
+export const svg = layout.svg;
 export { Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen, anim, tween, effect, sequence, parallel, ease, EFFECTS, AnimHandle, CairnError, CairnUnsupported, EASINGS, reducedMotion };
 
 const api = {
   version, abi: abiVersion, reducedMotion,
   Bar, Toggle, Log, Textport, Graph, Slider, Joystick, Lights, Viewscreen, anim, CairnError, CairnUnsupported, features,
   layout,
+  svg,
   mudart,
   mud3d,
   xml,
@@ -106,6 +108,7 @@ const api = {
   flush,
   log,
   timer,
+  Scope, arrangement, bar, client, command, dialog, events, exec, fs, game, gmcp, line, menu, native, overlay, perm, raw, scope, screens, session, sessions, store, target, triggers, worlds,
   Element,
   Container,
   Window,

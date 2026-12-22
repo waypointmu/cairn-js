@@ -2,6 +2,7 @@
 
 - [Architecture](architecture.md): the layers, the modules and the build.
 - [The host ABI](abi.md): the one object every host provides, entry by entry.
+- [Host services](services.md): `cairn.client`, `fs`, `store`, `game`, `triggers`, `gmcp`, `scope` and the rest a script needs from a client.
 - [Stubs and UNSUPPORTED](stubs.md): what a host does with a name it cannot provide.
 - [Porting](porting.md): writing `hosts/cairn.<host>.js`.
 - [Layouts](layout.md): `cairn.xml` and `cairn.layout`, loading GMCP+ layouts from XML or the compiled form.

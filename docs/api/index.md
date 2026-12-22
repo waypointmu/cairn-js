@@ -13,3 +13,11 @@ of it is implemented and checked. None is claimed yet.
 ```ts
 export const features: Record<string, string> = {};
 ```
+
+## `svg`
+
+*const*
+
+```ts
+export const svg = layout.svg;
+```

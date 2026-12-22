@@ -15,7 +15,7 @@ import { EFFECTS } from "./anim";
 import {
   Band, Bar, Button, Console, Editor, Elbow, Gauge, Graph, Image, Input, Joystick, Label, Lights, List, Log, Radar, Scene, Slider, Table, Textport, Toggle, Tree, Viewscreen,
 } from "./widgets";
-import { flush } from "./core";
+import { batch, flush } from "./core";
 import { fnv1a, fromDOM, parseCatalogueXML, parseGmcpXML, parseWidgetDefsXML, parseXML, parseXMLChunked } from "./layoutxml";
 import { parse as parseDOM } from "./xml";
 import { BASE_FUNCTIONS, filtered, isTemplate, nativeExpr, render, valueText } from "./template";
@@ -1647,6 +1647,58 @@ export function loadSource(src: LayoutSource, opts: LayoutOptions = {}): Layout 
   return l;
 }
 
+// ---------------------------------------------------------------------------------------------
+// A script's own SVG.
+
+function viewBoxOf(svg: string): number[] {
+  const head = /<svg[^>]*>/.exec(svg)?.[0] ?? "";
+  const box = /viewBox\s*=\s*["']([^"']+)/.exec(head)?.[1];
+  if (box) {
+    const v = (box.match(/[-\d.eE]+/g) ?? []).map(Number);
+    if (v.length === 4 && v[2] > 0 && v[3] > 0) return v;
+  }
+  const w = Number(/\swidth\s*=\s*["'](\d+)/.exec(head)?.[1]);
+  const h = Number(/\sheight\s*=\s*["'](\d+)/.exec(head)?.[1]);
+  return [0, 0, w || 100, h || 100];
+}
+
+/** A script's own SVG on screen, made with `cairn.svg`. */
+export class SvgElement extends Element {
+  /** Shows other SVG text in place of the old. @param svg A whole SVG document. @returns This element. */
+  update(svg: string): this {
+    svg = String(svg);
+    if (this.widget !== "canvas") return this;
+    const box = viewBoxOf(svg);
+    batch(() => {
+      this._set("viewBox", box);
+      this._set("layers", [{ key: "svg", svg, x: box[0], y: box[1], w: box[2], h: box[3] }]);
+    });
+    return this;
+  }
+}
+
+/**
+ * A picture made of SVG text the script has, kept in proportion.
+ *
+ * @param props The SVG, or `{ svg, alt, ... }` with layout hints.
+ * @returns The element; `update(svg)` changes it.
+ * @example
+ * const pic = cairn.svg('<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>');
+ * @degrades A label with the alternative text, on a host that cannot show SVG text.
+ */
+export function svg(props: string | Record<string, any>): SvgElement {
+  const p: Record<string, any> = typeof props === "string" ? { svg: props } : { ...(props ?? {}) };
+  const { svg: source, ...rest } = p;
+  if (!(abi as any).canvas) {
+    reportDegraded("widget", "svg", "unsupported_widget");
+    rest.text = rest.alt ?? "[picture]";
+    return new SvgElement("label", "label", rest);
+  }
+  const el = new SvgElement("svg", "canvas", rest);
+  if (source) el.update(source);
+  return el;
+}
+
 /**
  * Registers every definition of a widget-definitions file: its compiled form (`{kind: "widget-defs", defs}`) or
  * its XML (parsed in script).
@@ -1668,7 +1720,7 @@ export function defineWidgets(src: any): string[] {
 /** The layout module's public names, as installed on the cairn object. */
 export const layout = {
   load, loadSource, parseXML, parseXMLChunked, fromDOM, parseWidgetDefsXML, parseCatalogueXML, parseGmcpXML, fnv1a, publish, ui, palette, art, hit, slot,
-  defineWidget, defineWidgets, widgetDefs, Palette, Layout, ArtElement, Slot, PART_ATTRS, rowList, lookup,
+  defineWidget, defineWidgets, widgetDefs, Palette, Layout, ArtElement, Slot, svg, SvgElement, PART_ATTRS, rowList, lookup,
   renderTemplate, templateExpr,
 };
 void parseDOM;

@@ -7,6 +7,7 @@
 
 const host = globalThis.wpmu;
 const raw = host.ui._raw;
+const ENGINE_UI = new Set(["bar", "menu", "arrangement", "target"]);
 
 // Every entry forwards its arguments unchanged (rest parameters), so the host sees exactly
 // the calls the library made before this layer existed.
@@ -166,5 +167,81 @@ export const abi = {
   // log(level, text): write to the host's log. level is "error", "warn" or "info".
   log: (level, text) => host.log[level](text),
   // install(api): publish the library's public API on the host global (wpmu.ui).
-  install: (api) => Object.assign(host.ui, api),
+  // wpmu.ui already has bar, menu, arrangement and target of its own (the engine's calls that cairn.bar,
+  // cairn.menu, cairn.arrangement and cairn.target wrap): those are not replaced, or the wrapper would call itself.
+  install: (api) => {
+    for (const k of Object.keys(api)) if (!ENGINE_UI.has(k)) host.ui[k] = api[k];
+  },
 };
+
+// ---------------------------------------------------------------------------------------------
+// Host services (docs/services.md). Each group is set only when the host has it, so the library
+// reports the rest as missing abilities and a call raises UNSUPPORTED. Every entry forwards its
+// arguments unchanged: a package that called wpmu.<group>.<name> sees the same result through
+// cairn.<group>.<name>. The groups are read at load from the wpmu global.
+const fn = (o, name) => o != null && typeof o[name] === "function";
+// pass(o, names): an object that forwards each named function of `o`, or undefined if `o` lacks any.
+const pass = (o, names) => (o != null && names.every((n) => fn(o, n))
+  ? Object.fromEntries(names.map((n) => [n, (...a) => o[n](...a)])) : undefined);
+// optional(o, names): forwards the names `o` has; undefined when it has none.
+const optional = (o, names) => {
+  const have = names.filter((n) => fn(o, n));
+  return have.length ? Object.fromEntries(have.map((n) => [n, (...a) => o[n](...a)])) : undefined;
+};
+
+// platform: what the client is (cairn.client.info). Documents except the API and ABI references; only the
+// graphical client has a use for skins.
+{
+  const accepts = ["world", "library", "extension", "doc/client-help", "doc/game-help", "doc/package-help", "doc/how-to", "doc/tutorial"];
+  if (host.front === "gui") accepts.push("skin");
+  const version = typeof host.version === "string" ? host.version : undefined;
+  abi.platform = {
+    name: host.front === "gui" ? "waypointmu-client" : "waypointmu-engine", version, accepts,
+    capabilities: { "js:quickjs": true, "api:waypointmu": version || true, "gmcp-plus": true },
+  };
+}
+// fs: the package's own files folder; every call returns a Promise (or the host's own result).
+abi.fs = pass(host.fs, ["read", "write", "remove"]) && { ...pass(host.fs, ["read", "write", "remove"]), ...optional(host.fs, ["list"]) };
+// store: the package's key/value store.
+abi.store = pass(host.store?.kv, ["get", "set"]) && { ...pass(host.store.kv, ["get", "set"]), ...optional(host.store.kv, ["delete", "keys"]) };
+// triggers: add(spec), remove(handle), enable(handle, on).
+abi.triggers = pass(host.triggers, ["add", "remove"]) && { ...pass(host.triggers, ["add", "remove"]), ...optional(host.triggers, ["enable"]) };
+// line: the line being handled: text() and gag().
+abi.line = pass(host.line, ["text", "gag"]);
+// send(text): send a line to the game as typed.
+abi.send = typeof host.send === "function" ? (...a) => host.send(...a) : undefined;
+// session: the game session of this world.
+abi.session = optional(host.session, ["gameType", "setGameType", "character", "charset", "charsets", "latency", "capture", "feed", "disconnect"]);
+// sessions: sessions of other worlds (a client-level extension's).
+abi.sessions = host.sessions != null ? { ...optional(host.sessions, ["get", "reconnect", "capture", "send"]) } : undefined;
+// gmcp: on(name, fn), get(path), tree(), replayed(name), supports.add and remove.
+abi.gmcp.on = fn(host.gmcp, "on") ? (...a) => host.gmcp.on(...a) : undefined;
+abi.gmcp.off = fn(host.gmcp, "off") ? (...a) => host.gmcp.off(...a) : undefined;
+abi.gmcp.get = fn(host.gmcp, "get") ? (...a) => host.gmcp.get(...a) : undefined;
+abi.gmcp.tree = fn(host.gmcp, "tree") ? (...a) => host.gmcp.tree(...a) : undefined;
+abi.gmcp.replayed = fn(host.gmcp, "replayed") ? (...a) => host.gmcp.replayed(...a) : undefined;
+abi.gmcp.supports = optional(host.gmcp?.supports, ["add", "remove"]);
+// events: the client's event bus: on(name, fn).
+abi.events = optional(host.events, ["on", "off"]);
+// perm: has(cap), request(cap, why).
+abi.perm = optional(host.perm, ["has", "request"]);
+// worlds: the player's worlds, their fields, and what GMCP+ presents in one.
+abi.worlds = host.worlds != null ? {
+  ...optional(host.worlds, ["list", "get", "getField", "setField"]),
+  fields: optional(host.worlds.fields, ["register", "unregister"]),
+} : undefined;
+abi.world = optional(host.world, ["gplus", "control"]);
+// screens: pages the client shows (wpmu.screen).
+abi.screens = optional(host.screen, ["available", "register", "show", "post", "unregister", "open", "message"]);
+// ui shell: the bar above the input line, the client's menu section, the arrangement of panels, targets.
+abi.bar = optional(host.ui?.bar, ["set", "remove", "list"]);
+abi.menu = host.ui?.menu?.section != null ? { section: optional(host.ui.menu.section, ["set"]) } : undefined;
+abi.arrangement = optional(host.ui?.arrangement, ["get", "set", "legacy", "capabilities"]);
+abi.target = typeof host.ui?.target === "function" ? (...a) => host.ui.target(...a) : undefined;
+// exec and dialog: run a program the player allowed, and the system's file panels.
+abi.exec = optional(host.exec, ["run", "allowed", "allow", "remove"]);
+abi.dialog = host.dialog != null ? optional(host.dialog, ["available", "readFile", "open", "save"]) : undefined;
+// rawUi: the engine's raw window-manager and map-view primitives (wpmu.ui._raw), for a package that draws with them
+// directly (a map view, a deck plan). They are the engine's and may change; cairn.raw() hands them over so that a
+// package names this one place and not the host's internals.
+abi.rawUi = raw;

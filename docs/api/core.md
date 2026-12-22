@@ -38,6 +38,22 @@ export let scheduled = false;
 export function queue(tree: string, ...ps: any[]): void {
 ```
 
+## `batch`
+
+*function*
+
+Runs fn and sends the changes it queues as one patch per tree when the outermost batch ends (the
+twin of cairn-lua's `cairn.batch`; batches nest). A throw still sends what was queued.
+
+- `fn`: The changes to make.
+```js
+cairn.batch(() => { label.text = "a"; gauge.value = 3; });
+```
+
+```ts
+export function batch(fn: () => void): void {
+```
+
 ## `flush`
 
 *function*

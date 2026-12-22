@@ -142,7 +142,7 @@ set(
 
 ### `Element.bind`
 
-Binds a property to live data ("gmcp:Char.Vitals.hp", "data:ops.target", "var:x", "cmcp:...")
+Binds a property to live data ("gmcp:Char.Vitals.hp", "data:ops.target", "var:x")
 or a computed value; it is evaluated natively whenever the data changes.
 
 
