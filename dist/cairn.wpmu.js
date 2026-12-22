@@ -211,7 +211,7 @@ var CairnUnsupported = class extends CairnError {
 };
 
 // src/version.ts
-var version = "0.9.7";
+var version = "0.9.8";
 var abiVersion = 18;
 var requiresEngine = ">=0.1.0-beta9";
 if (abi.version !== abiVersion) {
@@ -1767,6 +1767,32 @@ function Frame(props = {}, ...c) {
   });
   return f.add(...c);
 }
+
+// src/services.ts
+function log(level, text) {
+  const l = level === "warning" ? "warn" : level;
+  abi.log(l === "error" || l === "warn" ? l : "info", String(text));
+}
+var timer = {
+  /**
+   * Runs fn once, after ms.
+   *
+   * @returns A handle for `cancel`.
+   * @example
+   * const h = cairn.timer.after(500, () => cairn.log("info", "half a second"));
+   */
+  after(ms, fn) {
+    return abi.timer.after(ms, fn);
+  },
+  /** Runs fn every ms until cancelled. @returns A handle for `cancel`. */
+  every(ms, fn) {
+    return abi.timer.every(ms, fn);
+  },
+  /** Stops a timer made by `after` or `every`. */
+  cancel(handle) {
+    abi.timer.cancel(handle);
+  }
+};
 
 // src/widgets.ts
 function frameProps(p) {
@@ -5861,6 +5887,8 @@ var api = {
   from,
   batch,
   flush,
+  log,
+  timer,
   Element,
   Container,
   Window,
@@ -5928,6 +5956,7 @@ export {
   flush,
   from,
   layout,
+  log,
   mud3d,
   mudart,
   parallel,
@@ -5935,6 +5964,7 @@ export {
   requiresEngine,
   sequence,
   themes,
+  timer,
   tween,
   verb,
   version,

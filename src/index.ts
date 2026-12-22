@@ -19,6 +19,7 @@ declare function queueMicrotask(fn: () => void): void;
 
 export { Canvas, Frame, Grid, Split, Stack, Tabs } from "./containers";
 export { Off, UIEvent, batch, flush } from "./core";
+export { log, timer } from "./services";
 export { Computed, Verb, computed, data, verb } from "./data";
 export { Child, Container, Element, Length, Size } from "./element";
 export { from } from "./from";
@@ -31,6 +32,7 @@ export { Workspace, WorkspaceSpec, workspace } from "./workspace";
 
 import { Canvas, Frame, Grid, Split, Stack, Tabs } from "./containers";
 import { batch, flush } from "./core";
+import { log, timer } from "./services";
 import { computed, data, verb } from "./data";
 import { Container, Element } from "./element";
 import { from } from "./from";
@@ -102,6 +104,8 @@ const api = {
   from,
   batch,
   flush,
+  log,
+  timer,
   Element,
   Container,
   Window,

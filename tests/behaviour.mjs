@@ -290,10 +290,10 @@ async function loadCairn(host) {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 // --- L2: the version, the ABI version, the manifest, and the load-time ABI check
-assert.equal(globalThis.wpmu.ui.version, "0.9.7", "cairn.version is semver");
+assert.equal(globalThis.wpmu.ui.version, "0.9.8", "cairn.version is semver");
 assert.equal(globalThis.wpmu.ui.abi, 18, "cairn.abi is the ABI version the library needs");
 const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
-assert.deepEqual(manifest, { id: "cairn", version: "0.9.7", abi: 18, requires: { engine: ">=0.1.0-beta9" } }, "the library record states the engine it needs");
+assert.deepEqual(manifest, { id: "cairn", version: "0.9.8", abi: 18, requires: { engine: ">=0.1.0-beta9" } }, "the library record states the engine it needs");
 {
   // A bundle whose ABI declares another version is refused at load, with reason abi_mismatch.
   const src = readFileSync(new URL("../dist/cairn.wpmu.js", import.meta.url), "utf8");
@@ -324,6 +324,25 @@ assert.deepEqual(manifest, { id: "cairn", version: "0.9.7", abi: 18, requires: {
   assert.throws(() => c.batch(() => { a.text = "a3"; throw new Error("boom"); }), /boom/);
   assert.equal(sent().length, before + 2, "a throw still sends what was queued");
   assert.equal(typeof c.wm.batch, "function", "wm.batch stays");
+}
+
+// --- cairn.log and cairn.timer: the host services both libraries share (cairn-lua has them since 0.9)
+{
+  const lines = [];
+  const timers = [];
+  const H = makeHost();
+  H.host.log = { error: (t) => lines.push(["error", t]), warn: (t) => lines.push(["warn", t]), info: (t) => lines.push(["info", t]) };
+  H.host.timer = { after: (ms, fn) => { timers.push(["after", ms, fn]); return 7; }, every: (ms, fn) => { timers.push(["every", ms, fn]); return 8; }, cancel: (h) => timers.push(["cancel", h]) };
+  const c = await loadCairn(H.host);
+  c.log("warn", "careful");
+  c.log("warning", "also a warning");
+  c.log("error", "bad");
+  c.log("anything", "info by default");
+  assert.deepEqual(lines, [["warn", "careful"], ["warn", "also a warning"], ["error", "bad"], ["info", "info by default"]], "cairn.log reaches the host's log at the level");
+  assert.equal(c.timer.after(250, () => {}), 7, "after returns the host's handle");
+  assert.equal(c.timer.every(1000, () => {}), 8);
+  c.timer.cancel(7);
+  assert.deepEqual(timers.map((x) => x.slice(0, 2)), [["after", 250], ["every", 1000], ["cancel", 7]], "timer calls reach the host");
 }
 
 // --- L3: element states on a host without state support: hover is emulated from hover and leave
