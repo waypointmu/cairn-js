@@ -529,7 +529,7 @@ export const msdp = {
 /** The package's own settings window (`wpmu.pkg.settings`). */
 export const pkg = {
   settings: {
-    /** Opens the Package Manager on the Settings section of a package (default: this package). Another package's needs the client-level permission `ui:client`. */
+    /** Pops up the settings dialog of a package (default: this package). Another package's needs the client-level permission `ui:client`. */
     open(packageId?: string): boolean { return need(abi.pkg?.settings, "pkg.settings.open", "pkg").open(packageId); },
   },
 };
