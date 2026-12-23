@@ -21,7 +21,7 @@ the JavaScript forms and where they differ. Full signatures are in the [API refe
 | `cairn.game.on/off/send/feed` | `line`, `prompt`, `input`, `connect`, `disconnect`; sending | triggers, `wpmu.events`, `wpmu.send`, `wpmu.session.feed` |
 | `cairn.command.add/remove` | a word the player types, handled by the client | an alias trigger |
 | `cairn.session.*`, `cairn.sessions.*` | game type, character, capture, other worlds' sessions | `wpmu.session.*`, `wpmu.sessions.*` |
-| `cairn.gmcp.on/off/get/tree/replayed`, `.supports.add/remove` | GMCP | `wpmu.gmcp.*` |
+| `cairn.gmcp.on/off/get/tree/replayed/send`, `.supports.add/remove` | GMCP | `wpmu.gmcp.*` |
 | `cairn.msdp.on/off/get/send` | MSDP variables | `wpmu.msdp.*` |
 | `cairn.pkg.settings.open(id?)` | pops up a package's settings dialog | `wpmu.pkg.settings.open` |
 | `cairn.events.on/off` | the client's event bus | `wpmu.events.*` |
@@ -74,7 +74,7 @@ arguments unchanged, so a package sees the same result through cairn as from `wp
 | `abi.line` | `text()`, `gag()` |
 | `abi.send(text)` | send a line as typed |
 | `abi.session`, `abi.sessions` | the session and other worlds' sessions, each function optional |
-| `abi.gmcp.on/off/get/tree/replayed/supports` | GMCP, each optional |
+| `abi.gmcp.on/off/get/tree/replayed/send/supports` | GMCP, each optional |
 | `abi.events`, `abi.perm`, `abi.worlds`, `abi.world`, `abi.screens`, `abi.exec`, `abi.dialog` | as named |
 | `abi.bar`, `abi.menu.section`, `abi.commands`, `abi.chrome`, `abi.arrangement`, `abi.target` | the engine's `wpmu.ui` calls |
 | `abi.rawUi` | `wpmu.ui._raw` |

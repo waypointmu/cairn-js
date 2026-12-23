@@ -214,12 +214,13 @@ abi.send = typeof host.send === "function" ? (...a) => host.send(...a) : undefin
 abi.session = optional(host.session, ["gameType", "setGameType", "character", "charset", "charsets", "latency", "capture", "feed", "disconnect"]);
 // sessions: sessions of other worlds (a client-level extension's).
 abi.sessions = host.sessions != null ? { ...optional(host.sessions, ["get", "reconnect", "capture", "send"]) } : undefined;
-// gmcp: on(name, fn), get(path), tree(), replayed(name), supports.add and remove.
+// gmcp: on(name, fn), get(path), tree(), replayed(name), send(name, data), supports.add and remove.
 abi.gmcp.on = fn(host.gmcp, "on") ? (...a) => host.gmcp.on(...a) : undefined;
 abi.gmcp.off = fn(host.gmcp, "off") ? (...a) => host.gmcp.off(...a) : undefined;
 abi.gmcp.get = fn(host.gmcp, "get") ? (...a) => host.gmcp.get(...a) : undefined;
 abi.gmcp.tree = fn(host.gmcp, "tree") ? (...a) => host.gmcp.tree(...a) : undefined;
 abi.gmcp.replayed = fn(host.gmcp, "replayed") ? (...a) => host.gmcp.replayed(...a) : undefined;
+abi.gmcp.send = fn(host.gmcp, "send") ? (...a) => host.gmcp.send(...a) : undefined;
 abi.gmcp.supports = optional(host.gmcp?.supports, ["add", "remove"]);
 // msdp: the variables the game reports.
 abi.msdp = optional(host.msdp, ["on", "off", "get", "send"]);

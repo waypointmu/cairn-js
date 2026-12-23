@@ -508,6 +508,13 @@ export const gmcp = {
   tree(): Record<string, any> { return need(abi.gmcp.tree, "gmcp.tree", "gmcp")(); },
   /** Whether the value under `name` arrived before this package started. */
   replayed(name: string): boolean { return need(abi.gmcp.replayed, "gmcp.replayed", "gmcp")(name); },
+  /**
+   * Sends a GMCP message to the game: `send("Comm.Channel.List")` or `send("Comm.Channel.Redirect", { channel: "x" })`.
+   * The package declares the permission `gmcp:<name>` (the same name, e.g. `gmcp:Comm.Channel.List`); a call without it is refused.
+   * @param name The GMCP package/message name.
+   * @param value Optional JSON data.
+   */
+  send(name: string, value?: unknown): void { need(abi.gmcp.send, "gmcp.send", "gmcp")(name, value); },
   supports: {
     /** Adds an entry to the client's Core.Supports (needs the `gmcp:supports` permission). */
     add(entry: string): void { need(abi.gmcp.supports, "gmcp.supports.add", "gmcp").add(entry); },

@@ -37,7 +37,7 @@ globalThis.wpmu = {
   line: { text: () => "a line", gag: rec("line.gag") },
   send: rec("send"),
   session: { gameType: () => ({ type: "mush" }), character: () => "Ann", capture: async (c) => ["r:" + c], feed: rec("feed"), latency: () => 7 },
-  gmcp: { on: rec("gmcp.on", () => ++seq), get: (p) => ({ p }), tree: () => ({}), replayed: () => false, supports: { add: rec("supports.add"), remove: rec("supports.remove") } },
+  gmcp: { on: rec("gmcp.on", () => ++seq), get: (p) => ({ p }), tree: () => ({}), replayed: () => false, send: rec("gmcp.send"), supports: { add: rec("supports.add"), remove: rec("supports.remove") } },
   events: { on: (n, fn) => { const h = ++seq; bus.set(h, [n, fn]); return h; }, off: (h) => bus.delete(h) },
   perm: { has: (c) => c === "ok", request: async (c) => c === "ok" },
   worlds: { list: () => [{ name: "w" }], get: (n) => ({ name: n }), getField: () => "f", setField: rec("setField"), fields: { register: rec("fields.register"), unregister: rec("fields.unregister") } },
@@ -161,6 +161,8 @@ assert.deepEqual(await cairn.session.capture("look"), ["r:look"]);
 cairn.gmcp.on("Char.Vitals", () => {});
 assert.deepEqual(cairn.gmcp.get("Ship.Status"), { p: "Ship.Status" });
 cairn.gmcp.supports.add("Comm.Channel 1");
+cairn.gmcp.send("Comm.Channel.Redirect", { channel: "x" });
+assert.deepEqual(calls.filter((c) => c[0] === "gmcp.send").pop(), ["gmcp.send", "Comm.Channel.Redirect", { channel: "x" }]);
 assert.deepEqual(calls.filter((c) => c[0] === "supports.add").pop(), ["supports.add", "Comm.Channel 1"]);
 assert.equal(cairn.perm.has("ok"), true);
 assert.equal(await cairn.perm.request("ok", "why"), true);
