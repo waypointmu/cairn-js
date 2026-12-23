@@ -85,9 +85,7 @@
    "op": "register"
   },
   {
-   "kind": "line",
-   "op": "triggers.add",
-   "pattern": "^"
+   "op": "line.listen"
   },
   {
    "id": "a",
@@ -338,7 +336,7 @@
    "op": "wm.op"
   },
   {
-   "op": "triggers.remove"
+   "op": "line.unlisten"
   },
   {
    "op": "unregister"
@@ -378,9 +376,7 @@
    "op": "register"
   },
   {
-   "kind": "line",
-   "op": "triggers.add",
-   "pattern": "^"
+   "op": "line.listen"
   },
   {
    "id": "a",

@@ -280,7 +280,7 @@
   },
   {
    "op": "header",
-   "text": "// @widget {\"icon\":\"!\",\"name\":\"Hh\",\"region\":\"right\",\"when\":{\"kind\":\"game\",\"values\":[\"mush\"]}}"
+   "text": "@widget {\"icon\":\"!\",\"name\":\"Hh\",\"region\":\"right\",\"when\":{\"kind\":\"game\",\"values\":[\"mush\"]}}"
   },
   {
    "n": 4,
@@ -380,7 +380,7 @@
   },
   {
    "op": "header",
-   "text": "// @widget {\"icon\":\"?\",\"name\":\"Renamed\",\"never\":{\"kind\":\"world\",\"values\":[\"w1\"]},\"region\":\"right\"}"
+   "text": "@widget {\"icon\":\"?\",\"name\":\"Renamed\",\"never\":{\"kind\":\"world\",\"values\":[\"w1\"]},\"region\":\"right\"}"
   },
   {
    "n": 7,

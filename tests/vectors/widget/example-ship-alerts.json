@@ -26,9 +26,7 @@
    "op": "step"
   },
   {
-   "kind": "line",
-   "op": "triggers.add",
-   "pattern": "^"
+   "op": "line.listen"
   },
   {
    "id": "ship-alerts",

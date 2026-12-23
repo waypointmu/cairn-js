@@ -7,6 +7,7 @@
 // Steps: {make: [kind, opts]} (make a widget, it becomes the current one; `as` names it) | {line: text} | {gmcp: {name, value}} |
 //   {timer: true} | {call: [method, ...args]} (on the current widget) | {info: true} | {all: true} (cairn.widget.list()) |
 //   {userClose: true} | {click: "item-1"} | {toggle: bool} (the manager switches the widget) | {use: name} | {reconnect: true}
+// (A header is logged without its comment marker; the line listener is `line.listen`: JS makes it with a trigger, Lua with wpmu.on.)
 // {script: {js, lua}} runs the script of the language with `cairn` (the documented examples are vectors).
 // In opts: match is {words: [...]} | {pattern: {js, lua}} | {fn: "contains", arg}; time is "fixed"; format is a name of FORMATS.
 import { readFileSync, readdirSync } from "node:fs";
@@ -95,8 +96,8 @@ export async function runWidgetVector(v, bundle) {
     log: { error: (t) => put("log", { level: "error", text: /^cairn\.widget/.test(t) ? t.replace(/:.*$/, "") : "?" }), warn: (t) => put("log", { level: "warn", text: /^cairn\.widget/.test(t) ? t.replace(/:.*$/, "") : "?" }), info() {} },
     gmcp: { supportReport() {}, on: (name, fn) => { const h = ++seq; gmcpSubs.set(h, { name, fn }); put("gmcp.on", { name }); return h; }, off: (h) => { gmcpSubs.delete(h); put("gmcp.off", {}); }, get() {}, tree: () => ({}), replayed: () => false, supports: {} },
     triggers: {
-      add: (spec) => { const h = ++seq; triggers.set(h, spec); put("triggers.add", { pattern: spec.pattern, kind: spec.kind }); return h; },
-      remove: (h) => { triggers.delete(h); put("triggers.remove", {}); },
+      add: (spec) => { const h = ++seq; triggers.set(h, spec); put("line.listen"); return h; },
+      remove: (h) => { triggers.delete(h); put("line.unlisten"); },
     },
     line: { text: () => "", gag: () => put("gag") },
     send: (t) => put("send", { text: t }),
@@ -137,7 +138,7 @@ export async function runWidgetVector(v, bundle) {
     }
     if (s.info) put("info", { info: cur.info() });
     if (s.all) put("all", { list: W.list().map((i) => i.id) });
-    if (s.header) put("header", { text: W.header(cur.info()) });
+    if (s.header) put("header", { text: W.header(cur.info()).replace(/^\/\/ /, "") });
     if (s.userClose) { taken.delete("widget." + cur.id); wmHandler({ kind: "window", detail: "close", window: "widget." + cur.id }); }
     if (s.click) cur.layout().event(s.click, "click");
     if (s.toggle !== undefined) handles[handles.length - 1].f(s.toggle, "");

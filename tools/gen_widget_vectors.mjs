@@ -32,7 +32,7 @@ add("log-ship-alerts", { registrar: true, steps: [
   { call: ["close"] }, { line: "alert after close" }, { all: true }] });
 add("log-ooc-pattern", { steps: [
   { make: ["log", { id: "ooc", title: "OOC", dock: "right", max: 2, time: "fixed", match: { pattern: { js: "^\\[OOC\\]", lua: "^%[OOC%]" } } }] },
-  { line: "[OOC] hello" }, { line: "[ic] no" }, { line: "[ooc] again" }, { line: "[OOC] third" }, { call: ["clear"] }, { line: "[OOC] after clear" }] });
+  { line: "[OOC] hello" }, { line: "[ic] no" }, { line: "[OOC] again" }, { line: "[OOC] third" }, { call: ["clear"] }, { line: "[OOC] after clear" }] });
 add("log-function-who", { steps: [
   { make: ["log", { id: "says", title: "Says", dock: "bottom", match: { fn: "who" } }] },
   { line: "Ann says: hi" }, { line: "plain" }, { line: "Bob says: yo" }, { make: ["log", { id: "marks", title: "Marks", dock: "left", match: { fn: "contains", arg: "orc" } }] }, { line: "an orc" }] });

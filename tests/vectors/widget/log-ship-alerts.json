@@ -81,9 +81,7 @@
    "op": "register"
   },
   {
-   "kind": "line",
-   "op": "triggers.add",
-   "pattern": "^"
+   "op": "line.listen"
   },
   {
    "id": "ship-alerts",
@@ -404,7 +402,7 @@
    "op": "wm.op"
   },
   {
-   "op": "triggers.remove"
+   "op": "line.unlisten"
   },
   {
    "op": "unregister"
