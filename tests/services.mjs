@@ -43,7 +43,7 @@ globalThis.wpmu = {
   world: { gplus: (w) => ({ active: false, w }) },
   screen: { available: () => true, register: rec("screen.register"), show: async () => {}, post: rec("screen.post"), unregister: rec("screen.unregister") },
   exec: { run: async (s) => ({ ok: s.path }) },
-  dialog: { available: () => true, readFile: async (p) => ({ p }) },
+  dialog: { available: () => true, readFile: async (p) => ({ p }), form: Object.assign(async (s) => ({ button: "ok", values: { t: s.title }, cancelled: false }), { update: rec("form.update"), close: rec("form.close") }) },
   pkg: { settings: Object.assign(() => ({}), { open: rec("pkg.settings.open", () => true) }) },
   msdp: { on: rec("msdp.on", () => ++seq), off: rec("msdp.off"), get: (n) => ({ n }), send: rec("msdp.send") },
 };
@@ -179,6 +179,11 @@ assert.equal(cairn.dialog.available(), true);
 assert.deepEqual(await cairn.dialog.readFile("f"), { p: "f" });
 assert.deepEqual(cairn.target("client/shell:menu"), { address: "client/shell:menu" });
 assert.ok(cairn.raw());
+assert.deepEqual(await cairn.dialog.form({ title: "T" }), { button: "ok", values: { t: "T" }, cancelled: false });
+cairn.dialog.updateForm("f", { message: "m" });
+cairn.dialog.closeForm("f");
+assert.deepEqual(calls.filter((c) => c[0] === "form.update").pop(), ["form.update", "f", { message: "m" }]);
+assert.ok(calls.some((c) => c[0] === "form.close"));
 assert.deepEqual(cairn.msdp.get("X"), { n: "X" });
 cairn.msdp.send("A", 1);
 assert.equal(cairn.pkg.settings.open("quickbar"), true);

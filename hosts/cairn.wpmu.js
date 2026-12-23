@@ -245,6 +245,13 @@ abi.target = typeof host.ui?.target === "function" ? (...a) => host.ui.target(..
 // exec and dialog: run a program the player allowed, and the system's file panels.
 abi.exec = optional(host.exec, ["run", "allowed", "allow", "remove"]);
 abi.dialog = host.dialog != null ? optional(host.dialog, ["available", "readFile", "open", "save"]) : undefined;
+// dialog.form(spec), form.update(id, patch), form.close(id): the general form dialog.
+if (fn(host.dialog, "form")) {
+  abi.dialog = abi.dialog || {};
+  abi.dialog.form = (...a) => host.dialog.form(...a);
+  if (fn(host.dialog.form, "update")) abi.dialog.formUpdate = (...a) => host.dialog.form.update(...a);
+  if (fn(host.dialog.form, "close")) abi.dialog.formClose = (...a) => host.dialog.form.close(...a);
+}
 // rawUi: the engine's raw window-manager and map-view primitives (wpmu.ui._raw), for a package that draws with them
 // directly (a map view, a deck plan). They are the engine's and may change; cairn.raw() hands them over so that a
 // package names this one place and not the host's internals.

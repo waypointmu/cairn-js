@@ -629,6 +629,16 @@ export const dialog = {
   available(): boolean { return abi.dialog?.available ? abi.dialog.available() === true : false; },
   /** Reads a file the player chose. */
   readFile(path: string): Promise<any> { return Promise.resolve(need(abi.dialog?.readFile ? abi.dialog : undefined, "dialog.readFile", "dialog").readFile(path)); },
+  /**
+   * Shows a form dialog (labelled with this package) and answers `{button, values, cancelled}` when it closes.
+   * `spec`: `{id?, title, description?, fields: [{id, kind: text|password|number|textarea|check|choice|list|color|label|separator|button, label, hint, help, value, options, min, max, pattern, required, disabled}], buttons: [{id, label, default?, cancel?, keepOpen?}], values?, onChange?(values, fieldId)}`;
+   * `onChange` runs while the dialog is open and may return `{values, errors, fields, message}`.
+   */
+  form(spec: object): Promise<{ button: string; values: Record<string, any>; cancelled: boolean }> { return Promise.resolve(need(abi.dialog?.form ? abi.dialog : undefined, "dialog.form", "dialog").form(spec)); },
+  /** Updates an open form (named by its `spec.id`): `{values, errors, fields, message}`. */
+  updateForm(id: string, patch: object): void { need(abi.dialog?.formUpdate ? abi.dialog : undefined, "dialog.updateForm", "dialog").formUpdate(id, patch); },
+  /** Closes an open form (named by its `spec.id`); its `form` call answers as cancelled. */
+  closeForm(id: string): void { need(abi.dialog?.formClose ? abi.dialog : undefined, "dialog.closeForm", "dialog").formClose(id); },
   /** The host's own dialog object, for `open` and `save` (their options are the host's). */
   raw(): any { return need(abi.dialog, "dialog.raw", "dialog"); },
 };
