@@ -224,6 +224,8 @@ abi.gmcp.supports = optional(host.gmcp?.supports, ["add", "remove"]);
 // msdp: the variables the game reports.
 abi.msdp = optional(host.msdp, ["on", "off", "get", "send"]);
 // events: the client's event bus: on(name, fn).
+// pkg: the package manager's settings window (wpmu.pkg.settings.open).
+abi.pkg = fn(host.pkg?.settings, "open") ? { settings: { open: (...a) => host.pkg.settings.open(...a) } } : undefined;
 abi.events = optional(host.events, ["on", "off"]);
 // perm: has(cap), request(cap, why).
 abi.perm = optional(host.perm, ["has", "request"]);

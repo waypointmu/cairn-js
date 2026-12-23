@@ -526,6 +526,14 @@ export const msdp = {
   send(name: string, value?: unknown): void { need(abi.msdp, "msdp.send", "msdp").send(name, value); },
 };
 
+/** The package's own settings window (`wpmu.pkg.settings`). */
+export const pkg = {
+  settings: {
+    /** Opens the Package Manager on the Settings section of a package (default: this package). Another package's needs the client-level permission `ui:client`. */
+    open(packageId?: string): boolean { return need(abi.pkg?.settings, "pkg.settings.open", "pkg").open(packageId); },
+  },
+};
+
 /** The client's event bus (`wpmu.events`): `world.opened`, `world.connected` and the rest the host names. */
 export const events = {
   /** Listens to an event. @returns A handle for `off`. */
