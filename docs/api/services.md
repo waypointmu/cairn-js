@@ -269,6 +269,10 @@ export const bar = {
 
 A section of the client's menu (`wpmu.ui.menu.section`; the permission `ui:client`).
 
+Sections also take `order`, `group`, `heading` (the only label a block gets) and `icon` (the brand launcher's From packages); `cairn.menu.section.remove(id)` removes one. `cairn.chrome.commands.set({id, items, hide})` / `.remove(id)` register toolbar, menu and palette commands (`wpmu.ui.commands`, `ui:client`); `cairn.chrome.info()` returns `{platform, titleBar, menuStyle, widthClass, launcher}` (no permission).
+
+Tiers: `ui:client` lets a package add and remove its own items (its block sorts after the built-in blocks); `ui:chrome.arrange` also allows an `order` below 100 and `hide` on `chrome.commands.set`; packages signed for waypointmu/* can additionally `replaces` a built-in command. A call beyond the package's tier raises a permission error. See the engine's docs/guide/abi/chrome.md.
+
 
 ```ts
 export const menu = {

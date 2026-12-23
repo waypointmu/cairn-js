@@ -21,7 +21,8 @@ const raw = {
 const logs = [];
 globalThis.wpmu = {
   front: "gui", version: "9.9.9",
-  ui: { _raw: raw, bar: { set: rec("bar.set"), remove: rec("bar.remove", true) }, menu: { section: { set: rec("menu.section.set") } },
+  ui: { _raw: raw, bar: { set: rec("bar.set"), remove: rec("bar.remove", true) }, menu: { section: { set: rec("menu.section.set"), remove: rec("menu.section.remove", true) } },
+    commands: { set: rec("commands.set"), remove: rec("commands.remove", true) }, chrome: { info: () => ({ platform: "windows", titleBar: "integrated", menuStyle: "menubar", widthClass: "wide", launcher: true }) },
     arrangement: { get: rec("arrangement.get", { a: 1 }), set: rec("arrangement.set"), legacy: rec("arrangement.legacy", {}), capabilities: rec("arrangement.capabilities", {}) },
     target: rec("target", (a) => ({ address: a })) },
   log: { error: (t) => logs.push(["error", t]), warn: (t) => logs.push(["warn", t]), info: (t) => logs.push(["info", t]) },
@@ -172,7 +173,12 @@ cairn.screens.post("layouts", { a: 1 }, "w");
 assert.deepEqual(calls.filter((c) => c[0] === "screen.post").pop(), ["screen.post", "layouts", { a: 1 }, "w"]);
 cairn.bar.set("room", { items: [] });
 assert.equal(cairn.bar.remove("room"), true);
-cairn.menu.section.set({ id: "s", title: "S" });
+cairn.menu.section.set({ id: "s", title: "S", order: 5, group: "G", icon: "layout" });
+assert.equal(cairn.menu.section.remove("s"), true);
+cairn.chrome.commands.set({ id: "c", items: [] });
+assert.equal(cairn.chrome.commands.remove("c"), true);
+assert.equal(cairn.chrome.info().menuStyle, "menubar");
+assert.deepEqual(calls.filter((c) => c[0] === "commands.set").pop(), ["commands.set", { id: "c", items: [] }]);
 assert.deepEqual(cairn.arrangement.get({ world: "w" }), { a: 1 });
 assert.deepEqual(await cairn.exec.run({ path: "/bin/x" }), { ok: "/bin/x" });
 assert.equal(cairn.dialog.available(), true);

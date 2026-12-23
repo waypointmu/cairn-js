@@ -28,7 +28,8 @@ the JavaScript forms and where they differ. Full signatures are in the [API refe
 | `cairn.perm.has/request` | permissions | `wpmu.perm.*` |
 | `cairn.worlds.list/get/getField/setField/gplus`, `.fields.register/unregister` | worlds | `wpmu.worlds.*`, `wpmu.world.gplus` |
 | `cairn.screens.available/register/show/post/unregister` | pages the client shows for a package | `wpmu.screen.*` |
-| `cairn.bar.set/remove`, `cairn.menu.section.set`, `cairn.arrangement.*`, `cairn.target(address)` | the input bar, the client menu, arrangements, targets | `wpmu.ui.bar`, `.menu.section`, `.arrangement`, `.target` |
+| `cairn.menu.section.set/remove` (also `order`, `group`, `icon`: the brand launcher's From packages), `cairn.chrome.commands.set/remove` (toolbar, menu and palette commands; hide built-ins), `cairn.chrome.info()` (platform, title bar, menu style, width class) | the launcher and the window chrome | `wpmu.ui.menu.section`, `wpmu.ui.commands`, `wpmu.ui.chrome` |
+| `cairn.bar.set/remove`, `cairn.arrangement.*`, `cairn.target(address)` | the input bar, the client menu, arrangements, targets | `wpmu.ui.bar`, `.menu.section`, `.arrangement`, `.target` |
 | `cairn.exec.run`, `cairn.dialog.*` | allowed programs, file panels | `wpmu.exec`, `wpmu.dialog` |
 | `cairn.overlay({x,y,w,h,text,align,label})` | a small panel of plain text over the main view | a floating window (a degrade) |
 | `cairn.scope(options)` | a group of things one piece of code made, removed by `release()` | the calls above |
@@ -75,5 +76,5 @@ arguments unchanged, so a package sees the same result through cairn as from `wp
 | `abi.session`, `abi.sessions` | the session and other worlds' sessions, each function optional |
 | `abi.gmcp.on/off/get/tree/replayed/supports` | GMCP, each optional |
 | `abi.events`, `abi.perm`, `abi.worlds`, `abi.world`, `abi.screens`, `abi.exec`, `abi.dialog` | as named |
-| `abi.bar`, `abi.menu.section`, `abi.arrangement`, `abi.target` | the engine's `wpmu.ui` calls |
+| `abi.bar`, `abi.menu.section`, `abi.commands`, `abi.chrome`, `abi.arrangement`, `abi.target` | the engine's `wpmu.ui` calls |
 | `abi.rawUi` | `wpmu.ui._raw` |

@@ -239,7 +239,9 @@ abi.world = optional(host.world, ["gplus", "control"]);
 abi.screens = optional(host.screen, ["available", "register", "show", "post", "unregister", "open", "message"]);
 // ui shell: the bar above the input line, the client's menu section, the arrangement of panels, targets.
 abi.bar = optional(host.ui?.bar, ["set", "remove", "list"]);
-abi.menu = host.ui?.menu?.section != null ? { section: optional(host.ui.menu.section, ["set"]) } : undefined;
+abi.menu = host.ui?.menu?.section != null ? { section: optional(host.ui.menu.section, ["set", "remove"]) } : undefined;
+abi.commands = optional(host.ui?.commands, ["set", "remove"]);
+abi.chrome = optional(host.ui?.chrome, ["info"]);
 abi.arrangement = optional(host.ui?.arrangement, ["get", "set", "legacy", "capabilities"]);
 abi.target = typeof host.ui?.target === "function" ? (...a) => host.ui.target(...a) : undefined;
 // exec and dialog: run a program the player allowed, and the system's file panels.

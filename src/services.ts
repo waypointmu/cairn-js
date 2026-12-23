@@ -86,7 +86,7 @@ export const timer = {
 /** What a client can do (a key of `client.info().abilities`). */
 export interface Abilities {
   files: boolean; timers: boolean; lines: boolean; prompt: boolean; input: boolean; connection: boolean;
-  send: boolean; feed: boolean; commands: boolean; overlay: boolean; drop: boolean; load: boolean; contain: boolean;
+  send: boolean; feed: boolean; commands: boolean; chromeCommands: boolean; chrome: boolean; overlay: boolean; drop: boolean; load: boolean; contain: boolean;
   /** The pass-through groups: whether the host has them. */
   store: boolean; triggers: boolean; gmcp: boolean; msdp: boolean; events: boolean; session: boolean; perm: boolean;
   worlds: boolean; screens: boolean; bar: boolean; menu: boolean; arrangement: boolean; exec: boolean; dialog: boolean; target: boolean;
@@ -125,6 +125,8 @@ function abilities(): Abilities {
     screens: abi.screens?.register !== undefined,
     bar: abi.bar?.set !== undefined,
     menu: abi.menu?.section?.set !== undefined,
+    chromeCommands: abi.commands?.set !== undefined,
+    chrome: abi.chrome?.info !== undefined,
     arrangement: abi.arrangement?.get !== undefined,
     exec: abi.exec?.run !== undefined,
     dialog: abi.dialog !== undefined,
@@ -602,6 +604,25 @@ export const menu = {
   section: {
     /** Replaces the whole section; an empty one is not shown. */
     set(section: Record<string, unknown>): void { need(abi.menu?.section, "menu.section.set", "menu").set(section); },
+    /** Removes one of this package's sections (also done when the package stops). @returns false when there was none. */
+    remove(id: string): boolean { return need(abi.menu?.section, "menu.section.remove", "menu").remove(id); },
+  },
+};
+
+/**
+ * The window chrome (`wpmu.ui.chrome`, `wpmu.ui.commands`). `chrome.info()` says what it looks like (no permission);
+ * `chrome.commands` is the command registry (the permission `ui:client`): toolbar buttons, menu entries and palette commands
+ * from one list, and built-in ids to hide. `{id, items: [{id, label, icon?, hint?, order?, where?, menu?, run}], hide?}`.
+ */
+export const chrome = {
+  info(): { platform: string; titleBar: string; menuStyle: string; widthClass: string; launcher: boolean } {
+    return need(abi.chrome, "chrome.info", "chrome").info();
+  },
+  commands: {
+    /** Replaces the set with this id. */
+    set(spec: Record<string, unknown>): void { need(abi.commands, "chrome.commands.set", "chromeCommands").set(spec); },
+    /** Removes a set. @returns false when there was none. */
+    remove(id: string): boolean { return need(abi.commands, "chrome.commands.remove", "chromeCommands").remove(id); },
   },
 };
 
