@@ -5,6 +5,7 @@
 - [Host services](services.md): `cairn.client`, `fs`, `store`, `game`, `triggers`, `gmcp`, `scope` and the rest a script needs from a client.
 - [Stubs and UNSUPPORTED](stubs.md): what a host does with a name it cannot provide.
 - [Porting](porting.md): writing `hosts/cairn.<host>.js`.
+- [cairn.widget](widget.md): `log`, `text`, `bars`, `list`, `buttons`, `fromLayout`: real widgets in a few lines, with WidgetInfo for the widget manager.
 - [Layouts](layout.md): `cairn.xml` and `cairn.layout`, loading GMCP+ layouts from XML or the compiled form.
 - [Compiled art](mudart.md): `cairn.mudart` and `<art>`, drawn by the host's reader on its canvas.
 - [3D models](mud3d.md): `cairn.mud3d` (experimental), a binding to the host's renderer.

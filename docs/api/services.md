@@ -208,6 +208,17 @@ MSDP: the variables the game reports (`wpmu.msdp`; the permission `gmcp:MSDP`).
 export const msdp = {
 ```
 
+## `pkg`
+
+*const*
+
+The package's own settings window (`wpmu.pkg.settings`).
+
+
+```ts
+export const pkg = {
+```
+
 ## `events`
 
 *const*
