@@ -289,6 +289,18 @@ async function loadCairn(host) {
 }
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
+// --- cairn.gmcp.send: forwarded to host.gmcp.send as (name, data); UNSUPPORTED on a host without it
+{
+  const H = makeHost();
+  H.host.gmcp.send = (...a) => H.calls.push(["gmcp.send", a]);
+  const c = await loadCairn(H.host);
+  c.gmcp.send("Comm.Channel.List");
+  c.gmcp.send("Comm.Channel.Redirect", { channel: "x" });
+  assert.deepEqual(H.calls.filter((x) => x[0] === "gmcp.send").map((x) => x[1]), [["Comm.Channel.List", undefined], ["Comm.Channel.Redirect", { channel: "x" }]], "send forwards name and data");
+  const bare = await loadCairn(makeHost().host);
+  assert.throws(() => bare.gmcp.send("Comm.Channel.List"), (e) => e.code === "UNSUPPORTED", "a host without gmcp.send is UNSUPPORTED");
+}
+
 // --- L2: the version, the ABI version, the manifest, and the load-time ABI check
 assert.equal(globalThis.wpmu.ui.version, "0.9.9", "cairn.version is semver");
 assert.equal(globalThis.wpmu.ui.abi, 18, "cairn.abi is the ABI version the library needs");
