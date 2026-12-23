@@ -27,6 +27,7 @@ export { Screen } from "./screen";
 export { Theme, ThemeSpec, themes } from "./theme";
 export { Band, Button, Console, ConsoleElement, Editor, Elbow, Gauge, Image, Input, Label, List, Map_, Menubar, Radar, Scene, Statusbar, Table, Tree } from "./widgets";
 export { Surface, Window, WindowOptions } from "./window";
+export { Widget, WidgetHandle, WidgetInfo, widget } from "./widget";
 export { WindowManager, wm } from "./wm";
 export { Workspace, WorkspaceSpec, workspace } from "./workspace";
 
@@ -40,6 +41,7 @@ import { Screen } from "./screen";
 import { Theme, themes } from "./theme";
 import { Band, Button, Console, Editor, Elbow, Gauge, Image, Input, Label, List, Map_, Menubar, Radar, Scene, Statusbar, Table, Tree } from "./widgets";
 import { Window } from "./window";
+import { widget } from "./widget";
 import { WindowManager, wm } from "./wm";
 import { workspace } from "./workspace";
 
@@ -75,6 +77,7 @@ const api = {
   mud3d,
   xml,
   wm,
+  widget,
   Stack,
   Grid,
   Split,
